@@ -23,6 +23,18 @@ Key signals to look for:
 - Layoffs of carrier account teams serving a specific client — a strong leading indicator of contract loss
 - Provider systems announcing their own network/insurance products (e.g., Sutter building its own plan backed by Anthem's network)
 
+## Watchlist
+
+The complete list of California facilities and their parent health systems is at `docs/CA_Facility_List.md`. Use this as the authoritative watchlist for provider-side monitoring (WARN Act, newsroom coverage gaps, network change detection). The `System` column has 37 unique parent organizations.
+
+## Target States
+
+The triage filter (`agent/triage.py`) is scoped to: **CA, NV, CO, MO, WI, NY, NJ**
+
+Two tiers of relevance:
+- **National** — ACA changes, federal→state funding shifts, MFA/single-payer — flagged even if states aren't named directly
+- **State-level** — relationship changes (network agreements, acquisitions, TPA switches, contract exits) must involve one of the target states
+
 ## Planned Architecture
 
 The system is a **hierarchical multi-agent pipeline**:
