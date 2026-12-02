@@ -6,7 +6,7 @@ from agent import http_utils
 from db.connection import get_connection, release_connection
 
 SOURCE = 'scripps.org'
-LISTING_URL = 'https://www.scripps.org/news'
+LISTING_URL = 'https://www.scripps.org/about-us/news-center'
 BASE_URL = 'https://www.scripps.org'
 
 _DATE_RE = re.compile(
@@ -48,7 +48,7 @@ def _fetch_listing() -> list[dict]:
     seen = set()
     entries = []
     for card in soup.select('div.index-collection-result'):
-        a = card.select_one('h1 a[href*="/news_items/"]')
+        a = card.select_one('h2 a[href*="/news_items/"]')
         if not a or not a.get_text(strip=True):
             continue
         url = BASE_URL + a['href']
