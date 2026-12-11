@@ -87,9 +87,19 @@ Don't commit mid-spec or just to save in-progress work — a half-written spec i
 **End-of-session commit always** — whatever state the branch is in, commit before closing so the next session starts clean from a known point. The working-session.md serves as the "why" for any WIP commit.
 
 ### Branch and issue strategy:
-- All implementation work happens on a feature branch, never directly on `main`
-- Before branching: create a Linear issue in the **Agents** team, **Health Insurance News Agent** project, assigned to the relevant phase milestone
-- Use Linear's auto-generated branch name to link the branch to the issue automatically
+
+**Every new initiative or conversation follows this three-step ritual before any work begins.** Token usage is tracked per branch by an external tool — one conversation = one branch is what makes cost attribution accurate.
+
+1. **Create a Linear issue** — Agents team, Health Insurance News Agent project, assigned to the relevant milestone.
+2. **Create a worktree** using Linear's auto-generated branch name (`ericlow/AGE-NNN-short-description`):
+   ```bash
+   git worktree add .claude/worktrees/<branch-name> -b <branch-name> main
+   ```
+3. **Switch into the worktree** and do all work there — never on `main` or another branch.
+
+Do not start writing code, specs, or docs until all three steps are done.
+
+Additional rules:
 - One story = one branch; target branch lifetime ≤ 1 day
 - Merge via PR when work is complete and tests pass; `main` must always be in a working state
 
