@@ -13,10 +13,21 @@ def _run_with_mocks(
     discord_return=2,
     no_discord_return=0,
 ):
+    _noop = (0, [])
     with patch('scheduler.run_scrape', return_value=beckers_return) as m_scrape, \
          patch('scheduler.kff_run_monitor', return_value=kff_return) as m_kff, \
          patch('scheduler.cigna_run_monitor', return_value=cigna_return) as m_cigna, \
          patch('scheduler.sutter_run_monitor', return_value=sutter_return) as m_sutter, \
+         patch('scheduler.uc_davis_run_monitor', return_value=_noop), \
+         patch('scheduler.ucsd_run_monitor', return_value=_noop), \
+         patch('scheduler.uci_health_run_monitor', return_value=_noop), \
+         patch('scheduler.ucla_health_run_monitor', return_value=_noop), \
+         patch('scheduler.ucsf_run_monitor', return_value=_noop), \
+         patch('scheduler.sharp_run_monitor', return_value=_noop), \
+         patch('scheduler.scripps_run_monitor', return_value=_noop), \
+         patch('scheduler.providence_run_monitor', return_value=_noop), \
+         patch('scheduler.hoag_run_monitor', return_value=_noop), \
+         patch('scheduler.john_muir_run_monitor', return_value=_noop), \
          patch('scheduler.run_triage', return_value=triage_return) as m_triage, \
          patch('scheduler.run_summarizer', return_value=summarizer_return) as m_summ, \
          patch('scheduler.send_alerts', return_value=discord_return) as m_discord, \
@@ -104,8 +115,8 @@ def test_all_stages_called():
     assert m_summ.call_count == 1
     assert m_discord.call_count == 1
     assert m_no_discord.call_count == 1
-    assert m_health_check.call_count == 4   # once per source
-    assert m_fetch.call_count == 4          # once per source
+    assert m_health_check.call_count == 14   # once per source
+    assert m_fetch.call_count == 14          # once per source
 
 
 # ---------------------------------------------------------------------------
@@ -153,10 +164,21 @@ def test_health_check_fetch_called_with_empty_list_when_no_new_articles():
 
 def test_health_check_called_after_triage():
     call_order = []
+    _noop = (0, [])
     with patch('scheduler.run_scrape', return_value=(10, [1])), \
          patch('scheduler.kff_run_monitor', return_value=(20, [])), \
          patch('scheduler.cigna_run_monitor', return_value=(30, [])), \
          patch('scheduler.sutter_run_monitor', return_value=(40, [])), \
+         patch('scheduler.uc_davis_run_monitor', return_value=_noop), \
+         patch('scheduler.ucsd_run_monitor', return_value=_noop), \
+         patch('scheduler.uci_health_run_monitor', return_value=_noop), \
+         patch('scheduler.ucla_health_run_monitor', return_value=_noop), \
+         patch('scheduler.ucsf_run_monitor', return_value=_noop), \
+         patch('scheduler.sharp_run_monitor', return_value=_noop), \
+         patch('scheduler.scripps_run_monitor', return_value=_noop), \
+         patch('scheduler.providence_run_monitor', return_value=_noop), \
+         patch('scheduler.hoag_run_monitor', return_value=_noop), \
+         patch('scheduler.john_muir_run_monitor', return_value=_noop), \
          patch('scheduler.run_triage', side_effect=lambda *a, **k: call_order.append('triage') or [1]) as m_triage, \
          patch('scheduler.run_summarizer', return_value=[]), \
          patch('scheduler.send_alerts', return_value=0), \
