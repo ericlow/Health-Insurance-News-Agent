@@ -6,6 +6,31 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **At the start of every session**, before doing anything else: check whether `docs/working-session.md` exists. If it does, read it in full and immediately tell Eric what outstanding work is listed under "Outstanding work — pick up here next session." Do not wait for Eric to ask. Do this proactively as the first thing you say.
 
+## Monitor Verification Standard
+
+When verifying that monitors are working, checking DB presence alone is not sufficient. A broken scraper can return 0 results, all of which are "in DB", and appear green. Real verification requires all three of the following:
+
+1. **Show scraper output** — the actual titles and full URLs the scraper found on the live site (minimum top 3 per source)
+2. **Show the listing URL** — the human-readable news directory page so Eric can manually cross-check
+3. **State the scraper's scope** — what the scraper is actually watching (e.g. "KFF California only", "Cigna RSS capped at 5 items")
+
+Additionally:
+- Flag any source returning fewer than 3 results as suspicious, regardless of DB status
+- For RSS sources, provide both the RSS feed URL and the human-readable webpage
+- DB presence confirms dedup is working — it does not confirm the scraper is seeing current content
+
+## Pipeline Change Verification Standard
+
+Unit tests alone are not sufficient to verify pipeline changes. After any change to scraping, triage, or analysis logic:
+
+1. **Run unit tests** — baseline; confirms internal logic
+2. **Deploy to Lambda** — merge to main triggers GitHub Actions deploy
+3. **Invoke Lambda via AWS CLI** — trigger a real run against live sources
+4. **Check CloudWatch logs** — confirm the changed code path executed
+5. **Check DB outputs** — verify `triage_results` / `articles` tables show expected behavior
+
+This applies especially to triage changes: confirm that articles are being triaged (not silently skipped) and that `triage_results` rows have the expected fields populated.
+
 ## Project Purpose
 
 This is a multi-agent system that monitors health insurance industry news for significant relationship changes between major insurance carriers and healthcare providers — acquisitions, mergers, partnerships, divestitures, and contract terminations. The intended user is an industry analyst who wants to be alerted to shifts that affect health plan networks.
@@ -31,9 +56,14 @@ The complete list of California facilities and their parent health systems is at
 
 The triage filter (`agent/triage.py`) is scoped to: **CA, NV, CO, MO, WI, NY, NJ**
 
-Two tiers of relevance:
+State priority tiers:
+- **Tier 1 (highest)** — CA, NV, CO, MO, WI
+- **Tier 2** — NY, NJ
+
+Three tiers of relevance:
 - **National** — ACA changes, federal→state funding shifts, MFA/single-payer — flagged even if states aren't named directly
-- **State-level** — relationship changes (network agreements, acquisitions, TPA switches, contract exits) must involve one of the target states
+- **Tier 1 state-level** — relationship changes (network agreements, acquisitions, TPA switches, contract exits) involving CA, NV, CO, MO, or WI
+- **Tier 2 state-level** — same relationship changes, but involving NY or NJ
 
 ## Planned Architecture
 
