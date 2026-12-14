@@ -3,7 +3,7 @@ import logging
 import psycopg2
 
 from agent.scraper import run_scrape
-from agent.kff_monitor import run_monitor as kff_run_monitor, FEED_URL as KFF_FEED_URL
+from agent.kff_monitor import run_monitor as kff_run_monitor, FEED_URLS as KFF_FEED_URLS
 from agent.cigna_monitor import run_monitor as cigna_run_monitor, FEED_URL as CIGNA_FEED_URL
 from agent.sutter_monitor import run_monitor as sutter_run_monitor, FEED_URL as SUTTER_FEED_URL
 from agent.uc_davis_monitor import run_monitor as uc_davis_run_monitor, FEED_URL as UC_DAVIS_FEED_URL
@@ -65,7 +65,7 @@ def run_pipeline():
     post_health_check("Becker's Payer", fetch_verdicts_for_articles(beckers_new_ids),
                       web_url='https://www.beckerspayer.com/', feed_url=BECKERS_PAYER_FEED_URL)
     post_health_check("KFF Health News", fetch_verdicts_for_articles(kff_new_ids),
-                      web_url='https://kffhealthnews.org/', feed_url=KFF_FEED_URL)
+                      web_url='https://kffhealthnews.org/', feed_url=KFF_FEED_URLS[0])
     post_health_check("Cigna Newsroom", fetch_verdicts_for_articles(cigna_new_ids),
                       web_url='https://newsroom.cigna.com/', feed_url=CIGNA_FEED_URL)
     post_health_check("Sutter Health", fetch_verdicts_for_articles(sutter_new_ids),
