@@ -13,6 +13,9 @@ ENV_PREPROD = os.path.join(REPO_ROOT, ".env.preprod")
 _REQUIRED_DB_SUBSTR = "health_insurance_news_preprod"
 _REQUIRED_HEALTHCHECK_WEBHOOK_ID = "1583027119309455372"  # PreProduction / p-system webhook
 
+# Pipeline tables the db tools report on / clear. Excludes `conversations` (analyst).
+PIPELINE_TABLES = ["articles", "triage_results", "briefings", "scrape_runs"]
+
 # Make the repo's packages (agent, db, config, scheduler) importable when run as a script.
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
