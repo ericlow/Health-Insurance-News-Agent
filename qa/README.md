@@ -40,6 +40,10 @@ python qa/preprod_scrape.py --full            # full pipeline: all 14 sources + 
 health check. Prefer it for verifying a single scraper. `--full` exercises triage + the yes/no/maybe
 alert channels too.
 
+> **Note:** `--source` posts a *simplified* health-check header (label + articles, no per-source
+> web/feed links). It's for verifying *scraping*, not the Discord header format. To check the real
+> production header, use `--full`. Making `--source` header-faithful is tracked in AGE-201.
+
 ### 2. Inspect logs — stdout (Claude Code / terminal)
 The script prints `run_id`, new-article count, and the newest saved titles+URLs. For a real Lambda
 run (not preprod) use CloudWatch per the AWS section of the root `CLAUDE.md`.
