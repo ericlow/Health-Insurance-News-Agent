@@ -27,19 +27,9 @@ Notes:
 """
 import argparse
 import importlib
-import os
 import sys
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ENV_PREPROD = os.path.join(REPO_ROOT, ".env.preprod")
-
-# Make the repo's packages (agent, db, config, scheduler) importable when run as a script.
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
-
-# Guardrails: the resolved config MUST contain these preprod markers or we refuse to run.
-_REQUIRED_DB_SUBSTR = "health_insurance_news_preprod"
-_REQUIRED_HEALTHCHECK_WEBHOOK_ID = "1583027119309455372"  # PreProduction / p-system webhook
+from preprod_env import load_preprod_env
 
 # name -> (display label, module, run-function). Lazy import so one RSS source
 # doesn't drag in another source's heavy deps (e.g. Becker's Chrome/Playwright path).
@@ -59,30 +49,6 @@ _SOURCES = {
     "hoag":       ("Hoag Health",      "agent.hoag_monitor",        "run_monitor"),
     "john_muir":  ("John Muir Health", "agent.john_muir_monitor",   "run_monitor"),
 }
-
-
-def _load_preprod_env():
-    """Load preprod config and refuse to proceed unless it really points at preprod."""
-    from dotenv import load_dotenv
-
-    if not os.path.exists(ENV_PREPROD):
-        sys.exit(f"ERROR: {ENV_PREPROD} not found. Copy .env.preprod.example to .env.preprod "
-                 "and fill in the preprod webhooks before running.")
-
-    # Preprod values win; real API keys (ANTHROPIC/JINA) fall through from .env without override.
-    load_dotenv(ENV_PREPROD, override=True)
-    load_dotenv(os.path.join(REPO_ROOT, ".env"), override=False)
-
-    db = os.environ.get("DATABASE_URL", "")
-    hc = os.environ.get("DISCORD_HEALTH_CHECK_WEBHOOK_URL", "")
-    if _REQUIRED_DB_SUBSTR not in db:
-        sys.exit("REFUSING TO RUN: DATABASE_URL is not the preprod database "
-                 f"(must contain '{_REQUIRED_DB_SUBSTR}'). Got: {db!r}")
-    if _REQUIRED_HEALTHCHECK_WEBHOOK_ID not in hc:
-        sys.exit("REFUSING TO RUN: DISCORD_HEALTH_CHECK_WEBHOOK_URL is not the preprod "
-                 "p-system webhook. Check .env.preprod.")
-    print(f"[preprod] DB      -> {db.rsplit('@', 1)[-1]}")
-    print("[preprod] Discord -> PreProduction channels (p-system / p-alerts / p-alerts-maybe / p-alerts-no)")
 
 
 def _print_scraped(run_id, limit=10):
@@ -135,7 +101,7 @@ def main():
             print(f"  {name:12s} {label}")
         return
 
-    _load_preprod_env()
+    load_preprod_env()
 
     if args.source:
         if args.source not in _SOURCES:

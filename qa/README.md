@@ -62,9 +62,13 @@ Open the **PreProduction** channels and confirm the message rendered as expected
 | `p-alerts-maybe` | triaged "uncertain" briefings (`--full` only) | https://discord.com/channels/1524595225610289162/1583022783762530374 |
 | `p-alerts-no` | triaged "no" / rejected (`--full` only) | https://discord.com/channels/1524595225610289162/1583022816003883038 |
 
-## Resetting between runs
-The scraper dedups, so a second run finds "0 new". To re-see full scraper output, clear the tables:
+## Resetting between runs — `qa/reset_preprod_db.py`
+The scraper dedups, so a second run finds "0 new". To re-see full scraper output, clear the
+pipeline tables:
 ```bash
-psql "$PP" -c "TRUNCATE articles, triage_results, briefings, scrape_runs RESTART IDENTITY CASCADE;"
+python qa/reset_preprod_db.py          # dry run: show row counts, change nothing
+python qa/reset_preprod_db.py --yes    # actually truncate
 ```
-(Leaves `conversations` — the analyst table — untouched.)
+Same preprod guard as the scrape tool — it refuses to run unless DATABASE_URL is the preprod DB,
+so it can never truncate production. Clears `articles`, `triage_results`, `briefings`,
+`scrape_runs`; leaves `conversations` (the analyst table) untouched.
