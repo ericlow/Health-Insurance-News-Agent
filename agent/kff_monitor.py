@@ -7,28 +7,38 @@ from urllib.parse import urlparse
 from db.connection import get_connection, release_connection
 
 SOURCE = 'kffhealthnews.org'
-FEED_URL = 'https://kffhealthnews.org/state/california/feed/'
+FEED_URLS = [
+    'https://kffhealthnews.org/state/california/feed/',
+    'https://kffhealthnews.org/state/nevada/feed/',
+    'https://kffhealthnews.org/state/colorado/feed/',
+    'https://kffhealthnews.org/state/missouri/feed/',
+    'https://kffhealthnews.org/state/wisconsin/feed/',
+    'https://kffhealthnews.org/state/new-york/feed/',
+    'https://kffhealthnews.org/state/new-jersey/feed/',
+]
 HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; HealthInsuranceNewsAgent/1.0)'}
 
 
 def run_monitor() -> tuple[int, list[int]]:
-    """Regular monitor run — fetches the KFF California RSS feed.
+    """Regular monitor run — fetches KFF RSS feeds for all 7 target states.
 
     Returns (run_id, new_article_ids) so the orchestrator can pass them to triage.
     """
     conn = get_connection()
     run_id = _open_run(conn, datetime.now(timezone.utc))
     try:
-        entries = _fetch_feed()
+        all_entries = []
+        for url in FEED_URLS:
+            all_entries.extend(_fetch_feed(url))
         new_ids = []
-        for entry in entries:
+        for entry in all_entries:
             if _already_seen(conn, entry['url']):
                 continue
             article_id = _insert_article(conn, entry, run_id)
             if article_id:
                 new_ids.append(article_id)
-        _close_run(conn, run_id, 'completed', len(entries), len(new_ids))
-        print(f'[kff-monitor] {len(entries)} found, {len(new_ids)} new.')
+        _close_run(conn, run_id, 'completed', len(all_entries), len(new_ids))
+        print(f'[kff-monitor] {len(all_entries)} found, {len(new_ids)} new.')
         return run_id, new_ids
     except Exception as exc:
         _fail_run(conn, run_id, str(exc))
@@ -38,8 +48,8 @@ def run_monitor() -> tuple[int, list[int]]:
         release_connection(conn)
 
 
-def _fetch_feed() -> list[dict]:
-    resp = requests.get(FEED_URL, headers=HEADERS, timeout=30)
+def _fetch_feed(url: str) -> list[dict]:
+    resp = requests.get(url, headers=HEADERS, timeout=30)
     resp.raise_for_status()
     feed = feedparser.parse(resp.content)
     entries = []
@@ -82,7 +92,7 @@ def _open_run(conn, started_at: datetime) -> int:
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO scrape_runs (source, started_at, status) VALUES (%s, %s, 'running') RETURNING id",
-            (FEED_URL, started_at),
+            (SOURCE, started_at),
         )
         run_id = cur.fetchone()[0]
     conn.commit()
