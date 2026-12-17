@@ -54,8 +54,13 @@ psql "$PP" -c "SELECT article_id, title_flag, article_flag FROM triage_results O
 
 ### 4. Inspect Discord — browser (claude-in-chrome)
 Open the **PreProduction** channels and confirm the message rendered as expected:
-- `p-system` — per-source health checks (what each scraper found)
-- `p-alerts` / `p-alerts-maybe` / `p-alerts-no` — triaged briefings (only on `--full`)
+
+| Channel | Shows | Direct link |
+|---|---|---|
+| `p-system` | per-source health checks (what each scraper found) | https://discord.com/channels/1524595225610289162/1583022852125233204 |
+| `p-alerts` | triaged "yes" briefings (`--full` only) | https://discord.com/channels/1524595225610289162/1583014015414575104 |
+| `p-alerts-maybe` | triaged "uncertain" briefings (`--full` only) | https://discord.com/channels/1524595225610289162/1583022783762530374 |
+| `p-alerts-no` | triaged "no" / rejected (`--full` only) | https://discord.com/channels/1524595225610289162/1583022816003883038 |
 
 ## Resetting between runs
 The scraper dedups, so a second run finds "0 new". To re-see full scraper output, clear the tables:
