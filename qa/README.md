@@ -42,16 +42,20 @@ python qa/preprod_scrape.py --full           # run the WHOLE pipeline: all sourc
 - Use `--full` to exercise everything, including triage and the alert channels (this makes AI calls).
 - The health-check message is built by the project, so it looks exactly like it does in production.
 
-### 2. Empty the preprod database — `qa/reset_preprod_db.py`
+### 2. Reset or rebuild the preprod database — `qa/reset_preprod_db.py`
 A scrape skips articles it has already saved, so a second run finds nothing new. Empty the tables
 to start fresh:
 
 ```bash
 python qa/reset_preprod_db.py          # show the current row counts, change nothing
-python qa/reset_preprod_db.py --yes    # actually empty the tables
+python qa/reset_preprod_db.py --yes    # empty the pipeline tables (data)
+python qa/reset_preprod_db.py --rebuild  # drop everything and reload db/schema.sql (schema)
 ```
-Clears `articles`, `triage_results`, `briefings`, `scrape_runs`. Leaves the analyst
-`conversations` table alone.
+
+- `--yes` clears data (`articles`, `triage_results`, `briefings`, `scrape_runs`; leaves the
+  analyst `conversations` table alone). The schema is unchanged.
+- `--rebuild` when **`db/schema.sql` has changed**: a reset won't pick up new/changed columns, so
+  rebuild to make preprod match the schema again. Preprod has no data worth keeping, so this is safe.
 
 ### 3. Look at the database — `psql`
 ```bash
