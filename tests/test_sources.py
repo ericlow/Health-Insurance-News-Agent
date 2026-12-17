@@ -1,7 +1,7 @@
 import os
 from unittest.mock import patch
 
-from agent.health_check_sources import HEALTH_CHECK
+from agent.sources import SOURCES
 from agent.discord import post_health_check
 
 EXPECTED_KEYS = {
@@ -11,19 +11,21 @@ EXPECTED_KEYS = {
 
 
 def test_registry_covers_every_source():
-    assert set(HEALTH_CHECK) == EXPECTED_KEYS
+    assert set(SOURCES) == EXPECTED_KEYS
 
 
-def test_every_entry_has_label_and_link_kwargs():
-    for key, (label, kwargs) in HEALTH_CHECK.items():
-        assert isinstance(label, str) and label, key
-        has_web_feed = "web_url" in kwargs and "feed_url" in kwargs
-        has_groups = "link_groups" in kwargs
+def test_every_entry_has_label_run_and_link_kwargs():
+    for key, src in SOURCES.items():
+        assert isinstance(src["label"], str) and src["label"], key
+        assert callable(src["run"]), key
+        hc = src["health_check"]
+        has_web_feed = "web_url" in hc and "feed_url" in hc
+        has_groups = "link_groups" in hc
         assert has_web_feed or has_groups, f"{key} has neither web/feed nor link_groups"
 
 
-def _capture_posted_content(label, kwargs):
-    """Post a health check with the given registry kwargs; return the Discord content string."""
+def _capture_posted_content(label, hc_kwargs):
+    """Post a health check with the registry kwargs; return the Discord content string."""
     captured = {}
 
     class _Resp:
@@ -38,21 +40,21 @@ def _capture_posted_content(label, kwargs):
 
     with patch.dict(os.environ, {"DISCORD_HEALTH_CHECK_WEBHOOK_URL": "https://example.test/webhook"}), \
             patch("agent.discord.requests.post", side_effect=_fake_post):
-        post_health_check(label, [], **kwargs)
+        post_health_check(label, [], **hc_kwargs)
     return captured.get("content", "")
 
 
 def test_kff_header_carries_web_and_feed_links():
     # Regression for AGE-201: the health-check header must carry links in EVERY environment,
     # not a simplified/linkless header. Assert on what actually gets sent.
-    label, kwargs = HEALTH_CHECK["kff"]
-    content = _capture_posted_content(label, kwargs)
-    assert label in content
+    src = SOURCES["kff"]
+    content = _capture_posted_content(src["label"], src["health_check"])
+    assert src["label"] in content
     assert "[web](" in content
     assert "[feed](" in content
 
 
 def test_every_source_header_carries_a_link():
-    for key, (label, kwargs) in HEALTH_CHECK.items():
-        content = _capture_posted_content(label, kwargs)
+    for key, src in SOURCES.items():
+        content = _capture_posted_content(src["label"], src["health_check"])
         assert "[web](" in content or "[feed](" in content, f"{key} header has no link"
