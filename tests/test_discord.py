@@ -410,6 +410,27 @@ def test_post_health_check_includes_verdict_emojis_and_links():
 
 
 @responses_lib.activate
+def test_post_health_check_renders_link_groups_in_header():
+    responses_lib.add(responses_lib.POST, HEALTH_CHECK_URL, status=204)
+
+    link_groups = [
+        ("CA", [("web", "https://kffhealthnews.org/state/california/"),
+                ("feed", "https://kffhealthnews.org/state/california/feed/")]),
+        ("NV", [("web", "https://kffhealthnews.org/state/nevada/"),
+                ("feed", "https://kffhealthnews.org/state/nevada/feed/")]),
+    ]
+    with patch.dict(os.environ, {"DISCORD_HEALTH_CHECK_WEBHOOK_URL": HEALTH_CHECK_URL}):
+        post_health_check("KFF Health News", [], link_groups=link_groups)
+
+    content = json.loads(responses_lib.calls[0].request.body.decode())["content"]
+    # each state shows its own web + feed pair
+    assert "CA [web](https://kffhealthnews.org/state/california/)/[feed](https://kffhealthnews.org/state/california/feed/)" in content
+    assert "NV [web](https://kffhealthnews.org/state/nevada/)/[feed](https://kffhealthnews.org/state/nevada/feed/)" in content
+    # states are comma-separated
+    assert "/feed/), NV [web]" in content
+
+
+@responses_lib.activate
 def test_post_health_check_message_contains_la_timezone():
     responses_lib.add(responses_lib.POST, HEALTH_CHECK_URL, status=204)
 

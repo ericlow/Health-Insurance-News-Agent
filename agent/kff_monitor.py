@@ -7,14 +7,32 @@ from urllib.parse import urlparse
 from db.connection import get_connection, release_connection
 
 SOURCE = 'kffhealthnews.org'
-FEED_URLS = [
-    'https://kffhealthnews.org/state/california/feed/',
-    'https://kffhealthnews.org/state/nevada/feed/',
-    'https://kffhealthnews.org/state/colorado/feed/',
-    'https://kffhealthnews.org/state/missouri/feed/',
-    'https://kffhealthnews.org/state/wisconsin/feed/',
-    'https://kffhealthnews.org/state/new-york/feed/',
-    'https://kffhealthnews.org/state/new-jersey/feed/',
+
+# Single source of truth for the KFF state feeds we watch: (state code, URL slug).
+# Order defines the display order in the Discord health check.
+STATES = [
+    ('CA', 'california'),
+    ('NV', 'nevada'),
+    ('CO', 'colorado'),
+    ('MO', 'missouri'),
+    ('WI', 'wisconsin'),
+    ('NY', 'new-york'),
+    ('NJ', 'new-jersey'),
+]
+_STATE_BASE = 'https://kffhealthnews.org/state'
+
+# RSS feeds the scraper fetches, one per state.
+FEED_URLS = [f'{_STATE_BASE}/{slug}/feed/' for _code, slug in STATES]
+
+# Health-check links for the Discord message: one group per state, each with a
+# web (human-readable tag page) and feed (RSS) link, so Eric can cross-check each
+# of the 7 states the scraper actually watches.
+STATE_LINK_GROUPS = [
+    (code, [
+        ('web', f'{_STATE_BASE}/{slug}/'),
+        ('feed', f'{_STATE_BASE}/{slug}/feed/'),
+    ])
+    for code, slug in STATES
 ]
 HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; HealthInsuranceNewsAgent/1.0)'}
 
