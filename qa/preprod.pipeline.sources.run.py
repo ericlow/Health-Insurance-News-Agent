@@ -11,7 +11,7 @@ then calls project code.
 import argparse
 import sys
 
-from preprod_env import load_preprod_env
+from lib.preprod_env import load_preprod_env
 
 
 def main():

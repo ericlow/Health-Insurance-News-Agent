@@ -3,7 +3,7 @@
 
     python qa/preprod.pipeline.sources.list.py
 """
-from preprod_env import load_preprod_env
+from lib.preprod_env import load_preprod_env
 
 
 def main():

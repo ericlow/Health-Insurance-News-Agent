@@ -5,7 +5,7 @@
 """
 import os
 
-from preprod_env import load_preprod_env, PIPELINE_TABLES
+from lib.preprod_env import load_preprod_env, PIPELINE_TABLES
 
 
 def main():

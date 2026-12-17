@@ -8,7 +8,7 @@ Preprod-guarded. For a read-only look, use preprod.db.status.py.
 """
 import os
 
-from preprod_env import load_preprod_env, PIPELINE_TABLES
+from lib.preprod_env import load_preprod_env, PIPELINE_TABLES
 
 
 def _counts(cur):

@@ -9,7 +9,7 @@ has no data worth keeping.
 """
 import os
 
-from preprod_env import load_preprod_env, REPO_ROOT
+from lib.preprod_env import load_preprod_env, REPO_ROOT
 
 _SCHEMA_PATH = os.path.join(REPO_ROOT, "db", "schema.sql")
 

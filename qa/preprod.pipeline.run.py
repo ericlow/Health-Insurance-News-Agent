@@ -6,7 +6,7 @@ This is only a trigger: it points the environment at preprod, then calls project
 
     python qa/preprod.pipeline.run.py
 """
-from preprod_env import load_preprod_env
+from lib.preprod_env import load_preprod_env
 
 
 def main():
