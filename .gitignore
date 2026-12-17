@@ -152,6 +152,7 @@ activemq-data/
 .env.preprod
 .envrc
 .venv
+.env*
 env/
 venv/
 ENV/
