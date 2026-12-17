@@ -6,12 +6,16 @@ that touches the DB or Discord loads config through here, so the guard lives in 
 import os
 import sys
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# This file lives at <repo>/qa/lib/preprod_env.py, so the repo root is three levels up.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENV_PREPROD = os.path.join(REPO_ROOT, ".env.preprod")
 
 # The resolved config MUST contain these markers or the tools refuse to run.
 _REQUIRED_DB_SUBSTR = "health_insurance_news_preprod"
 _REQUIRED_HEALTHCHECK_WEBHOOK_ID = "1583027119309455372"  # PreProduction / p-system webhook
+
+# Pipeline tables the db tools report on / clear. Excludes `conversations` (analyst).
+PIPELINE_TABLES = ["articles", "triage_results", "briefings", "scrape_runs"]
 
 # Make the repo's packages (agent, db, config, scheduler) importable when run as a script.
 if REPO_ROOT not in sys.path:

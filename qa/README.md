@@ -1,78 +1,58 @@
-# QE Runbook — Preprod scraping verification (AGE-199)
+# QA tools for testing before production
 
-Preprod is a **local functional simulation** of the production Lambda. The Lambda handler is
-just `run_pipeline()`, so running the pipeline locally against preprod config exercises the same
-code against the same live sources — it only skips Lambda packaging/cold-start (deferred).
+These are the tools for testing the news pipeline in a safe **preprod** environment before
+changes reach production.
 
-Preprod is isolated from production on two axes:
-- **DB**: local Postgres `health_insurance_news_preprod` (not the prod Neon DB). This matters —
-  the scraper dedups against `articles`, so pointed at a DB that already has everything it reports
-  "0 new" and looks broken. A separate DB is what makes a scrape test real.
-- **Discord**: the **PreProduction** channel category (p-alerts / p-alerts-maybe / p-alerts-no /
-  p-system), never the real alert channels.
+Preprod is a second copy of the environment. It runs the exact same project code, but against
+its own database and its own Discord channels, so a test run never touches production. Every
+tool below refuses to run unless the configuration really points at preprod.
 
-`qa/preprod_scrape.py` **refuses to run** unless the resolved DB and health-check webhook are the
-preprod ones, so a misconfig can't hit production.
+Use the project's Python: `/Users/eric/projects/Health-Insurance-News-Agent/.venv/bin/python3`.
 
-## One-time setup
+## Environment (reference — not commands)
 
+- **Database:** `postgresql://postgres:<password>@localhost:5432/health_insurance_news_preprod`
+- **Config:** `.env.preprod` at the repo root (gitignored) — redirects the DB + the 4 Discord webhooks to preprod.
+- **Discord channels (PreProduction):**
+
+  | Channel | Shows |
+  |---|---|
+  | [p-system](https://discord.com/channels/1524595225610289162/1583022852125233204) | per-source health checks (what each scraper found) |
+  | [p-alerts](https://discord.com/channels/1524595225610289162/1583014015414575104) | triaged "yes" briefings |
+  | [p-alerts-maybe](https://discord.com/channels/1524595225610289162/1583022783762530374) | triaged "uncertain" briefings |
+  | [p-alerts-no](https://discord.com/channels/1524595225610289162/1583022816003883038) | triaged "no" / rejected |
+
+One-time setup (already done on this machine): create the DB + load `db/schema.sql`, and create
+`.env.preprod` from `.env.preprod.example`.
+
+## Commands
+
+### Database
 ```bash
-# 1. Create the preprod DB and apply the schema
-createdb health_insurance_news_preprod            # or: psql -c "CREATE DATABASE health_insurance_news_preprod"
-psql "postgresql://postgres:<pw>@localhost:5432/health_insurance_news_preprod" -f db/schema.sql
-
-# 2. Create .env.preprod from the template and fill in the preprod webhooks
-cp .env.preprod.example .env.preprod
-$EDITOR .env.preprod
+python qa/preprod.db.status.py        # show row counts (read-only)
+python qa/preprod.db.truncate.py      # empty the pipeline tables (data; schema unchanged)
+python qa/preprod.db.rebuild.py       # drop everything and reload db/schema.sql (when the schema changed)
 ```
+- `truncate` after a run so the next scrape sees every article as new (the scraper dedups).
+- `rebuild` when `db/schema.sql` changed — a truncate keeps the old schema, only a rebuild updates it.
 
-Use the project venv: `/Users/eric/projects/Health-Insurance-News-Agent/.venv/bin/python3`.
-
-## The four QE tools
-
-### 1. Start the scrape — `qa/preprod_scrape.py`
+### Pipeline
 ```bash
-python qa/preprod_scrape.py --list            # show source names
-python qa/preprod_scrape.py --source kff      # one source: scrape + health check to p-system (NO triage) — cheap, fast
-python qa/preprod_scrape.py --full            # full pipeline: all 14 sources + triage + alerts (needs API keys; slow/costs money)
+python qa/preprod.pipeline.run.py                 # whole pipeline: all sources + triage + Discord alerts
+python qa/preprod.pipeline.sources.list.py        # list the source keys
+python qa/preprod.pipeline.sources.run.py kff     # run ONE source: scrape + health check (no triage)
 ```
-`--source` is the scrape-focused mode: it prints the titles+URLs it saved and posts the per-source
-health check. Prefer it for verifying a single scraper. `--full` exercises triage + the yes/no/maybe
-alert channels too.
+These are thin triggers — they point the environment at preprod and call the project's own
+pipeline code, so the behavior and the Discord messages are exactly what production produces.
 
-> **Note:** `--source` posts a *simplified* health-check header (label + articles, no per-source
-> web/feed links). It's for verifying *scraping*, not the Discord header format. To check the real
-> production header, use `--full`. Making `--source` header-faithful is tracked in AGE-201.
+## Inspecting results (standard tools — nothing to install)
 
-### 2. Inspect logs — stdout (Claude Code / terminal)
-The script prints `run_id`, new-article count, and the newest saved titles+URLs. For a real Lambda
-run (not preprod) use CloudWatch per the AWS section of the root `CLAUDE.md`.
-
-### 3. Inspect the database — `psql`
-```bash
-export PP="postgresql://postgres:<pw>@localhost:5432/health_insurance_news_preprod"
-psql "$PP" -c "SELECT id, source, status, articles_found, articles_new, started_at FROM scrape_runs ORDER BY id DESC LIMIT 10;"
-psql "$PP" -c "SELECT title, url, published_at FROM articles ORDER BY id DESC LIMIT 20;"
-psql "$PP" -c "SELECT article_id, title_flag, article_flag FROM triage_results ORDER BY id DESC LIMIT 20;"
-```
-
-### 4. Inspect Discord — browser (claude-in-chrome)
-Open the **PreProduction** channels and confirm the message rendered as expected:
-
-| Channel | Shows | Direct link |
-|---|---|---|
-| `p-system` | per-source health checks (what each scraper found) | https://discord.com/channels/1524595225610289162/1583022852125233204 |
-| `p-alerts` | triaged "yes" briefings (`--full` only) | https://discord.com/channels/1524595225610289162/1583014015414575104 |
-| `p-alerts-maybe` | triaged "uncertain" briefings (`--full` only) | https://discord.com/channels/1524595225610289162/1583022783762530374 |
-| `p-alerts-no` | triaged "no" / rejected (`--full` only) | https://discord.com/channels/1524595225610289162/1583022816003883038 |
-
-## Resetting between runs — `qa/reset_preprod_db.py`
-The scraper dedups, so a second run finds "0 new". To re-see full scraper output, clear the
-pipeline tables:
-```bash
-python qa/reset_preprod_db.py          # dry run: show row counts, change nothing
-python qa/reset_preprod_db.py --yes    # actually truncate
-```
-Same preprod guard as the scrape tool — it refuses to run unless DATABASE_URL is the preprod DB,
-so it can never truncate production. Clears `articles`, `triage_results`, `briefings`,
-`scrape_runs`; leaves `conversations` (the analyst table) untouched.
+- **Database:** `psql "postgresql://postgres:<password>@localhost:5432/health_insurance_news_preprod"`
+  ```sql
+  SELECT id, source, status, articles_found, articles_new FROM scrape_runs ORDER BY id DESC LIMIT 10;
+  SELECT title, url, published_at FROM articles ORDER BY id DESC LIMIT 20;
+  ```
+- **Discord:** open the PreProduction channels above in a browser and read the posted messages.
+- **Live source (independent ground truth):** `curl` the real feed/page to compare what the source
+  actually serves against what the scraper captured.
+- **Logs:** the pipeline/source run prints to stdout (counts, per-source "N found, M new", errors).
