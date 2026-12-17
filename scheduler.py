@@ -3,23 +3,23 @@ import logging
 import psycopg2
 
 from agent.scraper import run_scrape
-from agent.kff_monitor import run_monitor as kff_run_monitor, FEED_URLS as KFF_FEED_URLS
-from agent.cigna_monitor import run_monitor as cigna_run_monitor, FEED_URL as CIGNA_FEED_URL
-from agent.sutter_monitor import run_monitor as sutter_run_monitor, FEED_URL as SUTTER_FEED_URL
-from agent.uc_davis_monitor import run_monitor as uc_davis_run_monitor, FEED_URL as UC_DAVIS_FEED_URL
-from agent.ucsd_monitor import run_monitor as ucsd_run_monitor, LISTING_URL as UCSD_LISTING_URL
-from agent.uci_health_monitor import run_monitor as uci_health_run_monitor, LISTING_URL as UCI_HEALTH_LISTING_URL
-from agent.ucla_health_monitor import run_monitor as ucla_health_run_monitor, LISTING_URL as UCLA_HEALTH_LISTING_URL
-from agent.ucsf_monitor import run_monitor as ucsf_run_monitor, LISTING_URL as UCSF_LISTING_URL
-from agent.sharp_monitor import run_monitor as sharp_run_monitor, LISTING_URL as SHARP_LISTING_URL
-from agent.scripps_monitor import run_monitor as scripps_run_monitor, LISTING_URL as SCRIPPS_LISTING_URL
-from agent.providence_monitor import run_monitor as providence_run_monitor, LISTING_URL as PROVIDENCE_LISTING_URL
-from agent.hoag_monitor import run_monitor as hoag_run_monitor, LISTING_URL as HOAG_LISTING_URL
-from agent.john_muir_monitor import run_monitor as john_muir_run_monitor, LISTING_URL as JOHN_MUIR_LISTING_URL
+from agent.kff_monitor import run_monitor as kff_run_monitor
+from agent.cigna_monitor import run_monitor as cigna_run_monitor
+from agent.sutter_monitor import run_monitor as sutter_run_monitor
+from agent.uc_davis_monitor import run_monitor as uc_davis_run_monitor
+from agent.ucsd_monitor import run_monitor as ucsd_run_monitor
+from agent.uci_health_monitor import run_monitor as uci_health_run_monitor
+from agent.ucla_health_monitor import run_monitor as ucla_health_run_monitor
+from agent.ucsf_monitor import run_monitor as ucsf_run_monitor
+from agent.sharp_monitor import run_monitor as sharp_run_monitor
+from agent.scripps_monitor import run_monitor as scripps_run_monitor
+from agent.providence_monitor import run_monitor as providence_run_monitor
+from agent.hoag_monitor import run_monitor as hoag_run_monitor
+from agent.john_muir_monitor import run_monitor as john_muir_run_monitor
 from agent.triage import run_triage
 from agent.summarizer import run_summarizer
 from agent.discord import send_alerts, send_no_alerts, post_health_check, fetch_verdicts_for_articles, post_error
-from config import BECKERS_PAYER_FEED_URL
+from agent.health_check_sources import HEALTH_CHECK
 
 logging.basicConfig(
     level=logging.INFO,
@@ -62,34 +62,26 @@ def run_pipeline():
     # Becker's run_id used as the canonical pipeline run for triage/briefing records.
     flagged_ids = run_triage(combined_ids, beckers_run_id)
 
-    post_health_check("Becker's Payer", fetch_verdicts_for_articles(beckers_new_ids),
-                      web_url='https://www.beckerspayer.com/', feed_url=BECKERS_PAYER_FEED_URL)
-    post_health_check("KFF Health News", fetch_verdicts_for_articles(kff_new_ids),
-                      web_url='https://kffhealthnews.org/', feed_url=KFF_FEED_URLS[0])
-    post_health_check("Cigna Newsroom", fetch_verdicts_for_articles(cigna_new_ids),
-                      web_url='https://newsroom.cigna.com/', feed_url=CIGNA_FEED_URL)
-    post_health_check("Sutter Health", fetch_verdicts_for_articles(sutter_new_ids),
-                      web_url='https://vitals.sutterhealth.org/', feed_url=SUTTER_FEED_URL)
-    post_health_check("UC Davis Health", fetch_verdicts_for_articles(uc_davis_new_ids),
-                      web_url='https://health.ucdavis.edu/news/', feed_url=UC_DAVIS_FEED_URL)
-    post_health_check("UCSD Health", fetch_verdicts_for_articles(ucsd_new_ids),
-                      web_url=UCSD_LISTING_URL, feed_url=UCSD_LISTING_URL)
-    post_health_check("UCI Health", fetch_verdicts_for_articles(uci_health_new_ids),
-                      web_url=UCI_HEALTH_LISTING_URL, feed_url=UCI_HEALTH_LISTING_URL)
-    post_health_check("UCLA Health", fetch_verdicts_for_articles(ucla_health_new_ids),
-                      web_url=UCLA_HEALTH_LISTING_URL, feed_url=UCLA_HEALTH_LISTING_URL)
-    post_health_check("UCSF", fetch_verdicts_for_articles(ucsf_new_ids),
-                      web_url=UCSF_LISTING_URL, feed_url=UCSF_LISTING_URL)
-    post_health_check("Sharp Health", fetch_verdicts_for_articles(sharp_new_ids),
-                      web_url=SHARP_LISTING_URL, feed_url=SHARP_LISTING_URL)
-    post_health_check("Scripps Health", fetch_verdicts_for_articles(scripps_new_ids),
-                      web_url=SCRIPPS_LISTING_URL, feed_url=SCRIPPS_LISTING_URL)
-    post_health_check("Providence CA", fetch_verdicts_for_articles(providence_new_ids),
-                      web_url=PROVIDENCE_LISTING_URL, feed_url=PROVIDENCE_LISTING_URL)
-    post_health_check("Hoag Health", fetch_verdicts_for_articles(hoag_new_ids),
-                      web_url='https://www.hoag.org/news/', feed_url=HOAG_LISTING_URL)
-    post_health_check("John Muir Health", fetch_verdicts_for_articles(john_muir_new_ids),
-                      web_url=JOHN_MUIR_LISTING_URL, feed_url=JOHN_MUIR_LISTING_URL)
+    # Post one health check per source, driven by the shared HEALTH_CHECK registry so the
+    # header is identical in production and preprod (qa/preprod_scrape.py uses the same table).
+    new_ids_by_source = {
+        "beckers": beckers_new_ids,
+        "kff": kff_new_ids,
+        "cigna": cigna_new_ids,
+        "sutter": sutter_new_ids,
+        "uc_davis": uc_davis_new_ids,
+        "ucsd": ucsd_new_ids,
+        "uci": uci_health_new_ids,
+        "ucla": ucla_health_new_ids,
+        "ucsf": ucsf_new_ids,
+        "sharp": sharp_new_ids,
+        "scripps": scripps_new_ids,
+        "providence": providence_new_ids,
+        "hoag": hoag_new_ids,
+        "john_muir": john_muir_new_ids,
+    }
+    for source_key, (label, hc_kwargs) in HEALTH_CHECK.items():
+        post_health_check(label, fetch_verdicts_for_articles(new_ids_by_source[source_key]), **hc_kwargs)
     log.info('[scheduler] %d articles flagged for briefing.', len(flagged_ids))
 
     briefing_ids = run_summarizer(flagged_ids, beckers_run_id)

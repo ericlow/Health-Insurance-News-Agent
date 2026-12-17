@@ -73,18 +73,20 @@ def _print_scraped(run_id, limit=10):
 
 
 def run_one(source):
-    label, module, fn_name = _SOURCES[source]
+    _label, module, fn_name = _SOURCES[source]
     run_fn = getattr(importlib.import_module(module), fn_name)
+    # Label + health-check kwargs come from the SAME shared registry scheduler uses, so the
+    # preprod header is identical to production (AGE-201).
+    from agent.health_check_sources import HEALTH_CHECK
+    label, hc_kwargs = HEALTH_CHECK[source]
     print(f"[preprod] running monitor: {source} ({label}) ...")
     run_id, new_ids = run_fn()
     print(f"[preprod] run_id={run_id}  new articles={len(new_ids)}")
     _print_scraped(run_id)
 
     from agent.discord import fetch_verdicts_for_articles, post_health_check
-    post_health_check(label, fetch_verdicts_for_articles(new_ids))
-    print(f"[preprod] health check posted to p-system for {label}.")
-    print("[preprod] note: --source posts a SIMPLIFIED header (no per-source web/feed links); "
-          "use --full for the production header format. (AGE-201)")
+    post_health_check(label, fetch_verdicts_for_articles(new_ids), **hc_kwargs)
+    print(f"[preprod] health check posted to p-system for {label} (production header format).")
 
 
 def main():
