@@ -83,6 +83,8 @@ def run_one(source):
     from agent.discord import fetch_verdicts_for_articles, post_health_check
     post_health_check(label, fetch_verdicts_for_articles(new_ids))
     print(f"[preprod] health check posted to p-system for {label}.")
+    print("[preprod] note: --source posts a SIMPLIFIED header (no per-source web/feed links); "
+          "use --full for the production header format. (AGE-201)")
 
 
 def main():
