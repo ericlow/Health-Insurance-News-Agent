@@ -1,6 +1,11 @@
-from unittest.mock import patch, call
+from contextlib import ExitStack
+from unittest.mock import patch, MagicMock
 
+import agent.sources as sources_mod
 from scheduler import run_pipeline
+
+# Sources with no new articles in a given test default to this.
+_NOOP = (0, [])
 
 
 def _run_with_mocks(
@@ -13,29 +18,26 @@ def _run_with_mocks(
     discord_return=2,
     no_discord_return=0,
 ):
-    _noop = (0, [])
-    with patch('scheduler.run_scrape', return_value=beckers_return) as m_scrape, \
-         patch('scheduler.kff_run_monitor', return_value=kff_return) as m_kff, \
-         patch('scheduler.cigna_run_monitor', return_value=cigna_return) as m_cigna, \
-         patch('scheduler.sutter_run_monitor', return_value=sutter_return) as m_sutter, \
-         patch('scheduler.uc_davis_run_monitor', return_value=_noop), \
-         patch('scheduler.ucsd_run_monitor', return_value=_noop), \
-         patch('scheduler.uci_health_run_monitor', return_value=_noop), \
-         patch('scheduler.ucla_health_run_monitor', return_value=_noop), \
-         patch('scheduler.ucsf_run_monitor', return_value=_noop), \
-         patch('scheduler.sharp_run_monitor', return_value=_noop), \
-         patch('scheduler.scripps_run_monitor', return_value=_noop), \
-         patch('scheduler.providence_run_monitor', return_value=_noop), \
-         patch('scheduler.hoag_run_monitor', return_value=_noop), \
-         patch('scheduler.john_muir_run_monitor', return_value=_noop), \
-         patch('scheduler.run_triage', return_value=triage_return) as m_triage, \
-         patch('scheduler.run_summarizer', return_value=summarizer_return) as m_summ, \
-         patch('scheduler.send_alerts', return_value=discord_return) as m_discord, \
-         patch('scheduler.send_no_alerts', return_value=no_discord_return) as m_no_discord, \
-         patch('scheduler.post_health_check') as m_health_check, \
-         patch('scheduler.fetch_verdicts_for_articles', return_value=[]) as m_fetch_verdicts:
+    run_returns = {key: _NOOP for key in sources_mod.SOURCES}
+    run_returns.update(
+        beckers=beckers_return, kff=kff_return, cigna=cigna_return, sutter=sutter_return,
+    )
+    run_mocks = {key: MagicMock(return_value=ret) for key, ret in run_returns.items()}
+
+    with ExitStack() as stack:
+        # Patch each source's run function in the registry (business owns the sources).
+        for key, mock in run_mocks.items():
+            stack.enter_context(patch.dict(sources_mod.SOURCES[key], {"run": mock}))
+        m_triage = stack.enter_context(patch('scheduler.run_triage', return_value=triage_return))
+        m_summ = stack.enter_context(patch('scheduler.run_summarizer', return_value=summarizer_return))
+        m_discord = stack.enter_context(patch('scheduler.send_alerts', return_value=discord_return))
+        m_no_discord = stack.enter_context(patch('scheduler.send_no_alerts', return_value=no_discord_return))
+        m_health_check = stack.enter_context(patch('scheduler.post_health_check'))
+        m_fetch_verdicts = stack.enter_context(patch('scheduler.fetch_verdicts_for_articles', return_value=[]))
         run_pipeline()
-        return m_scrape, m_kff, m_cigna, m_sutter, m_triage, m_summ, m_discord, m_no_discord, m_health_check, m_fetch_verdicts
+
+    return (run_mocks["beckers"], run_mocks["kff"], run_mocks["cigna"], run_mocks["sutter"],
+            m_triage, m_summ, m_discord, m_no_discord, m_health_check, m_fetch_verdicts)
 
 
 # ---------------------------------------------------------------------------
@@ -115,8 +117,8 @@ def test_all_stages_called():
     assert m_summ.call_count == 1
     assert m_discord.call_count == 1
     assert m_no_discord.call_count == 1
-    assert m_health_check.call_count == 14   # once per source
-    assert m_fetch.call_count == 14          # once per source
+    assert m_health_check.call_count == len(sources_mod.SOURCES)   # once per source
+    assert m_fetch.call_count == len(sources_mod.SOURCES)          # once per source
 
 
 # ---------------------------------------------------------------------------
@@ -164,29 +166,35 @@ def test_health_check_fetch_called_with_empty_list_when_no_new_articles():
 
 def test_health_check_called_after_triage():
     call_order = []
-    _noop = (0, [])
-    with patch('scheduler.run_scrape', return_value=(10, [1])), \
-         patch('scheduler.kff_run_monitor', return_value=(20, [])), \
-         patch('scheduler.cigna_run_monitor', return_value=(30, [])), \
-         patch('scheduler.sutter_run_monitor', return_value=(40, [])), \
-         patch('scheduler.uc_davis_run_monitor', return_value=_noop), \
-         patch('scheduler.ucsd_run_monitor', return_value=_noop), \
-         patch('scheduler.uci_health_run_monitor', return_value=_noop), \
-         patch('scheduler.ucla_health_run_monitor', return_value=_noop), \
-         patch('scheduler.ucsf_run_monitor', return_value=_noop), \
-         patch('scheduler.sharp_run_monitor', return_value=_noop), \
-         patch('scheduler.scripps_run_monitor', return_value=_noop), \
-         patch('scheduler.providence_run_monitor', return_value=_noop), \
-         patch('scheduler.hoag_run_monitor', return_value=_noop), \
-         patch('scheduler.john_muir_run_monitor', return_value=_noop), \
-         patch('scheduler.run_triage', side_effect=lambda *a, **k: call_order.append('triage') or [1]) as m_triage, \
-         patch('scheduler.run_summarizer', return_value=[]), \
-         patch('scheduler.send_alerts', return_value=0), \
-         patch('scheduler.send_no_alerts', return_value=0), \
-         patch('scheduler.fetch_verdicts_for_articles', return_value=[]), \
-         patch('scheduler.post_health_check', side_effect=lambda *a, **k: call_order.append('health_check')):
+    run_returns = {key: _NOOP for key in sources_mod.SOURCES}
+    run_returns["beckers"] = (10, [1])
+    with ExitStack() as stack:
+        for key, ret in run_returns.items():
+            stack.enter_context(patch.dict(sources_mod.SOURCES[key], {"run": MagicMock(return_value=ret)}))
+        stack.enter_context(patch('scheduler.run_triage', side_effect=lambda *a, **k: call_order.append('triage') or [1]))
+        stack.enter_context(patch('scheduler.run_summarizer', return_value=[]))
+        stack.enter_context(patch('scheduler.send_alerts', return_value=0))
+        stack.enter_context(patch('scheduler.send_no_alerts', return_value=0))
+        stack.enter_context(patch('scheduler.fetch_verdicts_for_articles', return_value=[]))
+        stack.enter_context(patch('scheduler.post_health_check', side_effect=lambda *a, **k: call_order.append('health_check')))
         run_pipeline()
 
     triage_pos = call_order.index('triage')
     first_hc_pos = next(i for i, v in enumerate(call_order) if v == 'health_check')
     assert triage_pos < first_hc_pos
+
+
+# ---------------------------------------------------------------------------
+# Single-source run helper (run_source)
+# ---------------------------------------------------------------------------
+
+def test_run_source_runs_monitor_and_posts_health_check():
+    from scheduler import run_source
+    with patch.dict(sources_mod.SOURCES["kff"], {"run": MagicMock(return_value=(55, [9]))}), \
+         patch('scheduler.fetch_verdicts_for_articles', return_value=[]) as m_fetch, \
+         patch('scheduler.post_health_check') as m_hc:
+        run_id, new_ids = run_source("kff")
+
+    assert (run_id, new_ids) == (55, [9])
+    assert m_fetch.call_args.args[0] == [9]
+    assert m_hc.call_args.args[0] == "KFF Health News"
