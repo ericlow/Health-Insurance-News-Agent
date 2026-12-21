@@ -6,6 +6,8 @@ Focus: fixed the KFF Discord health-check, then built a preprod validation envir
 
 ## Outstanding work — pick up here next session
 
+> **Note (2026-12-21, Eric):** Restarting this session to **retest** before any merge. On resume, re-run the preprod verification (QE pass over AGE-200 scraper health + AGE-202 7-state header) against the current branch — don't merge PR #75 until the retest passes clean. Branch `he/dq` is now current with `main`.
+
 1. **Merge PR #75 — KFF 7-state Discord fix (branch `he/opus-1`).** QE-passed (AGE-200 scraper health + AGE-202 header format), status MERGEABLE/CLEAN. Merging → GitHub Actions deploy → the KFF header fix goes to **production**. This is the main pending decision; Eric had not yet given the merge go-ahead.
 2. **Merge PR #79 — `/project-source-verify` command.** Open, docs-only. Reusable monitor-verification command; its RSS step is skip-if-absent (most sources are HTML/sitemap, no feed).
 3. **Merge this session-log PR** (the one carrying this update) into `main`.
