@@ -431,6 +431,32 @@ def test_post_health_check_renders_link_groups_in_header():
 
 
 @responses_lib.activate
+def test_post_health_check_content_never_exceeds_discord_limit():
+    # Regression (PR #75): with a long link_groups header (KFF's 7 states) and
+    # many new articles, the "… and N more" truncation marker used to be appended
+    # without re-checking the limit, pushing content past 2000 chars -> Discord 400.
+    responses_lib.add(responses_lib.POST, HEALTH_CHECK_URL, status=204)
+
+    link_groups = [
+        (code, [("web", f"https://kffhealthnews.org/state/{code.lower()}/"),
+                ("feed", f"https://kffhealthnews.org/state/{code.lower()}/feed/")])
+        for code in ("CA", "NV", "CO", "MO", "WI", "NY", "NJ")
+    ]
+    articles = [
+        (f"KFF analysis {i}: Medicaid cuts ripple through state insurance markets",
+         f"https://kffhealthnews.org/news/article/state-medicaid-insurance-shift-{i:04d}/",
+         "uncertain")
+        for i in range(50)
+    ]
+    with patch.dict(os.environ, {"DISCORD_HEALTH_CHECK_WEBHOOK_URL": HEALTH_CHECK_URL}):
+        post_health_check("KFF Health News", articles, link_groups=link_groups)
+
+    content = json.loads(responses_lib.calls[0].request.body.decode())["content"]
+    assert len(content) <= 2000, f"content was {len(content)} chars (Discord 2000-char limit)"
+    assert "more" in content  # truncation marker present
+
+
+@responses_lib.activate
 def test_post_health_check_message_contains_la_timezone():
     responses_lib.add(responses_lib.POST, HEALTH_CHECK_URL, status=204)
 

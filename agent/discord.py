@@ -304,8 +304,14 @@ def post_health_check(
         emoji = _VERDICT_EMOJI.get(verdict, '❓')
         line = f'{emoji} [{title}]({url})'
         if len('\n'.join(lines + [line])) > _DISCORD_MAX_CHARS:
-            remaining = len(articles) - i
-            lines.append(f'… and {remaining} more')
+            # The "… and N more" marker must itself fit under the limit, so drop
+            # trailing article lines until header + kept lines + marker fits.
+            # (Appending it blindly can push content past _DISCORD_MAX_CHARS and
+            # get the whole message rejected with a Discord 400.)
+            marker = f'… and {len(articles) - i} more'
+            while len(lines) > 1 and len('\n'.join(lines + [marker])) > _DISCORD_MAX_CHARS:
+                lines.pop()
+            lines.append(marker)
             break
         lines.append(line)
     content = '\n'.join(lines)
