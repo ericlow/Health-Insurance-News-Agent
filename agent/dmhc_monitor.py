@@ -1,15 +1,46 @@
-from bs4 import BeautifulSoup
-from curl_cffi import requests as cffi_requests
+"""California DMHC (Dept. of Managed Health Care) press-releases monitor.
+
+Enforcement fines against carriers (Anthem $15M, Blue Shield $800K, Cigna $500K, ...) are
+a high-signal leading indicator of network relationship strain, so this watches the DMHC
+newsroom.
+
+The DMHC site (classic ASP.NET/DNN) sits behind an Akamai edge block that 403s direct and
+datacenter requests (including from AWS Lambda, where the pipeline runs). Rather than ship
+a TLS-impersonation workaround (curl_cffi) — which also has to be packaged into Lambda — we
+fetch through the repo's authenticated Jina Reader (the same JINA_API_KEY path used by
+pih_health and analyst/tools/fetch_url.py). Jina reaches the site from its own IPs.
+
+- Listing (PressReleases.aspx): Jina's default markdown renders each release as
+  "**Month DD, YYYY** - [Title](url)". Parsed by regex (nav links don't match that shape).
+- Body: the article pages embed the DNN press-release sidebar list, so plain extraction
+  pulls that list, not the release. We scope Jina to the article's #main-content via
+  X-Target-Selector. One anomalous URL (September9,2026PressRelease.aspx) has the full list
+  AS its #main-content; a list-leak guard (>=2 press-release links in the "body") drops that
+  body to None so the listing never lands as an article's body. That release is still stored
+  (title/date/url) — its title alone carries the signal.
+
+Dedup key: the article URL. Body is fetched only for new articles (after the dedup check).
+"""
+import re
 from datetime import datetime, timezone
 
+from agent.analyst.tools.fetch_url import jina_fetch
 from db.connection import get_connection, release_connection
 
 SOURCE = 'dmhc.ca.gov'
 LISTING_URL = 'https://www.dmhc.ca.gov/Resources/Newsroom/PressReleases.aspx'
-BASE_URL = 'https://www.dmhc.ca.gov'
 
-# Akamai CDN blocks standard requests; curl_cffi with Chrome impersonation is required.
-_IMPERSONATE = 'chrome120'
+# Listing markdown item: "**Month DD, YYYY** - [Title](https://.../PressReleases/<x>.aspx)".
+_ITEM_RE = re.compile(
+    r'\*\*([A-Z][a-z]+ \d{1,2}, \d{4})\*\*\s*-\s*'
+    r'\[([^\]]+)\]\((https://www\.dmhc\.ca\.gov/Resources/Newsroom/PressReleases/[^)]+)\)'
+)
+_BODY_SELECTOR = '#main-content'
+_BODY_MARKER = 'Markdown Content:'
+# A real article body links to 0-1 other press releases; the anomalous listing page links
+# to all of them. >=2 press-release links means Jina returned the list, not the article.
+_PR_LINK_RE = re.compile(r'\]\([^)]*PressReleases/[^)]+\)')
+_LIST_LEAK_THRESHOLD = 2
 
 
 def run_monitor() -> tuple[int, list[int]]:
@@ -21,8 +52,9 @@ def run_monitor() -> tuple[int, list[int]]:
         for entry in entries:
             if _already_seen(conn, entry['url']):
                 continue
-            body_text = _fetch_article_body(entry['url'])
-            entry['body_text'] = body_text
+            # Insert even when the body is None: DMHC titles ("California fines X $Nm for ...")
+            # carry the signal on their own, and one source URL has no clean article body.
+            entry['body_text'] = _fetch_article_body(entry['url'])
             article_id = _insert_article(conn, entry, run_id)
             if article_id:
                 new_ids.append(article_id)
@@ -38,53 +70,45 @@ def run_monitor() -> tuple[int, list[int]]:
 
 
 def _fetch_listing() -> list[dict]:
-    resp = cffi_requests.get(LISTING_URL, impersonate=_IMPERSONATE, timeout=30)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.content, 'html.parser')
+    markdown = jina_fetch(LISTING_URL)
+    if not markdown:
+        raise RuntimeError('Jina returned no content for the DMHC press-releases listing')
     seen = set()
     entries = []
-    for p in soup.find_all('p'):
-        strong = p.find('strong')
-        link = p.find('a', href=lambda h: h and 'PressReleases/' in h)
-        if not strong or not link:
-            continue
-        date_text = strong.get_text(strip=True).rstrip(' -')
-        title = link.get_text(strip=True)
-        href = link['href']
-        url = BASE_URL + href if href.startswith('/') else href
+    for date_str, title, url in _ITEM_RE.findall(markdown):
         if url in seen:
             continue
         seen.add(url)
         entries.append({
             'url': url,
-            'title': title,
-            'published_at': _parse_date(date_text),
+            'title': title.strip(),
+            'published_at': _parse_date(date_str),
             'body_text': None,
-            'category': 'Enforcement',
+            'category': 'Press Release',
             'tags': [],
         })
     return entries
 
 
 def _fetch_article_body(url: str) -> str | None:
-    try:
-        resp = cffi_requests.get(url, impersonate=_IMPERSONATE, timeout=30)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.content, 'html.parser')
-        paragraphs = soup.find_all('p')
-        text = '\n'.join(p.get_text(strip=True) for p in paragraphs if p.get_text(strip=True))
-        return text or None
-    except Exception:
+    """Body from the article's #main-content via Jina; None if Jina returned the list."""
+    markdown = jina_fetch(url, target_selector=_BODY_SELECTOR)
+    if not markdown:
         return None
+    marker = markdown.find(_BODY_MARKER)
+    body = markdown[marker + len(_BODY_MARKER):] if marker != -1 else markdown
+    body = body.strip()
+    if len(_PR_LINK_RE.findall(body)) >= _LIST_LEAK_THRESHOLD:
+        return None  # Jina returned the press-release list, not an article body
+    return body or None
 
 
 def _parse_date(date_str: str | None) -> datetime | None:
     if not date_str:
         return None
     try:
-        from dateutil import parser as dateparser
-        return dateparser.parse(date_str).replace(tzinfo=timezone.utc)
-    except Exception:
+        return datetime.strptime(date_str.strip(), '%B %d, %Y').replace(tzinfo=timezone.utc)
+    except ValueError:
         return None
 
 
