@@ -9,8 +9,13 @@ SOURCE = 'cityofhope.org'
 LISTING_URL = 'https://www.cityofhope.org/about-city-of-hope/newsroom/press-releases-statements'
 BASE_URL = 'https://www.cityofhope.org'
 
-# ponytail: curl-cffi impersonation bypasses Cloudflare; upgrade to rotating proxy if Cloudflare
-# starts requiring JS challenges that cffi can't handle
+# NOTE: curl_cffi (impersonate=chrome120) is a DELIBERATE LAST RESORT for this source only.
+# cityofhope.org is fully Cloudflare-protected: direct requests 403, and the repo's sanctioned
+# Jina Reader cannot clear it (default engine returns Cloudflare's "Attention Required!" CAPTCHA
+# page, browser engine is blocked the same way). curl_cffi's TLS fingerprint is the only path
+# that reaches the real press-release markup. Fragile — if Cloudflare raises the challenge to a
+# JS/interactive level, curl_cffi will stop working and this monitor will need a headless
+# browser or to be dropped. Every other monitor uses http_utils or Jina; do not copy this here.
 
 
 def run_monitor() -> tuple[int, list[int]]:
@@ -47,8 +52,11 @@ def _fetch_listing() -> list[dict]:
     seen = set()
     entries = []
     for card in soup.select('.card__content'):
-        link_el = card.select_one('a.article-link')
-        title_el = card.select_one('.article-title')
+        # The whole card is wrapped in an <a class="node__content" href=...>; title and date
+        # are Drupal field divs inside the card. (The old a.article-link/.article-title
+        # selectors were stale — the newsroom page restructured.)
+        link_el = card.find_parent('a', href=True)
+        title_el = card.select_one('.field--name-title')
         date_el = card.select_one('.field--name-field-date')
         if not link_el or not title_el:
             continue
@@ -56,10 +64,13 @@ def _fetch_listing() -> list[dict]:
         url = BASE_URL + href if href.startswith('/') else href
         if url in seen:
             continue
+        title = title_el.get_text(strip=True)
+        if not title:
+            continue
         seen.add(url)
         entries.append({
             'url': url,
-            'title': title_el.get_text(strip=True),
+            'title': title,
             'published_at': _parse_date(date_el.get_text(strip=True) if date_el else None),
             'body_text': None,
             'category': 'Press Release',
