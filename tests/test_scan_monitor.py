@@ -39,7 +39,7 @@ _ARTICLE_HTML = b"""
     <p>The collaboration expands access to care for older adults.</p>
   </div>
   <div class="Promo_rich-text__xyz"><p>Short promo CTA.</p></div>
-  <footer><p>Y0057_SCAN_22815_2027 legal code</p></footer>
+  <footer><p>Copyright 2026 SCAN Health Plan. All rights reserved.</p></footer>
 </body></html>
 """
 
@@ -120,10 +120,13 @@ def test_fetch_article_body_picks_largest_rich_text_block():
         body = _fetch_article_body('https://www.scanhealthplan.com/about-scan/press-releases/x')
     assert 'SCAN Health Plan and Walmart announced a partnership' in body
     assert 'expands access to care' in body
-    # boilerplate and the smaller rich-text block excluded
-    assert 'Need help selecting a plan' not in body
-    assert 'Short promo CTA' not in body
-    assert 'Y0057' not in body
+    # nav/footer chrome and the smaller rich-text block excluded
+    assert 'Need help selecting a plan' not in body  # nav
+    assert 'Short promo CTA' not in body             # a different, smaller rich-text block
+    assert 'All rights reserved' not in body         # footer
+    # NOTE: SCAN appends a CMS material id (e.g. "Y0057_SCAN_..._2027") INSIDE the article's
+    # own rich-text, after the press release's "###" end marker — that is legitimate source
+    # content, not chrome, so the body is not expected to exclude it.
 
 
 def test_fetch_article_body_returns_none_without_rich_text():
