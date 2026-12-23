@@ -1,416 +1,324 @@
 # Technical Design Document — Health Insurance News Agent
 
-_Last updated: 2026-06-24_
+_Last updated: 2026-12-22. Reflects `main` as deployed. Supersedes the 2026-07 Phase-1/2 plan._
 
 ---
 
 ## 1. System Overview
 
-A Python-based hierarchical multi-agent pipeline built in two phases:
+Two independent subsystems share one codebase, one Postgres database, and one Discord server:
 
-- **Phase 1 — Ingestion:** Scrapes `beckerspayer.com` on a schedule and saves raw articles to PostgreSQL.
-- **Phase 2 — Analysis:** Prompts triage and analysis agents against saved articles to extract structured intelligence.
+- **A. News Monitor pipeline** — a scheduled AWS Lambda that scrapes ~18 health-insurance news sources, triages each new article with Claude, writes a short briefing for the relevant ones, and posts to Discord. Fully automated; runs on a timer.
+- **B. Analyst Agent** — an on-demand Claude agent you invoke with a Discord slash command. It researches a question across the web (with a fact-checking pass) and replies in the channel. Interactive; runs when asked.
 
 ```mermaid
-flowchart TD
-    S([Cron job<br/>every 8h]) --> M[News Monitor Agent]
-    M --> SC[Scraper<br/>beckerspayer.com RSS]
-    SC --> T{Triage LLM<br/>Step 1: relevant?}
-    T -- PR/soft → discard --> Skip([skip])
-    T -- relevant --> T2{Step 2: significant?}
-    T2 -- below threshold --> Skip2([skip])
-    T2 -- significant --> A[Analysis Agent]
-    A --> G[Geography<br/>sub-agent]
-    A --> E[Economic Sizing<br/>sub-agent]
-    A --> AL[Alternatives<br/>sub-agent]
-    G & E & AL --> B([Briefing row<br/>in DB])
+flowchart LR
+    subgraph A[A. News Monitor — scheduled]
+        CRON([AWS timer]) --> PIPE[run_pipeline]
+        PIPE --> SRC[18 source monitors<br/>SOURCES registry]
+        SRC --> TRI[Triage · Haiku]
+        TRI --> SUM[Summarizer · Sonnet]
+        SUM --> DISC1[(Discord alert channels)]
+    end
+    subgraph B[B. Analyst Agent — on demand]
+        SLASH([/analysis slash command]) --> GW[API Gateway]
+        GW --> LA[Lambda A · interactions]
+        LA --> LB[Lambda B · engine<br/>Claude tool loop · Opus]
+        LB --> DISC2[(Discord thread)]
+    end
+    PIPE --- DB[(PostgreSQL)]
+    LB --- DB
 ```
+
+Both subsystems deploy to AWS Lambda (`us-west-1`, account `494883819786`) via GitHub Actions on merge to `main`.
 
 ---
 
 ## 2. Technology Stack
 
-| Concern | Choice | Rationale |
-|---------|--------|-----------|
-| Language | Python 3.12 | Standard for LLM/agent work |
-| Scraping (monitor) | requests + BeautifulSoup + feedparser | beckerspayer.com RSS feed is open; no JS rendering needed for regular runs |
-| Scraping (backfill) | Playwright (chromium) | Article pages are behind Cloudflare; real browser required to fetch body text for historical articles |
-| LLM | Anthropic Claude API | claude-haiku-4-5 for triage (cheap, fast); claude-sonnet-4-6 for analysis (quality) |
-| Scheduling | cron | External OS-level scheduler; process runs and exits each time, so a restart always triggers an immediate run |
-| Database | PostgreSQL (local Docker) | Already available; structured logging across runs |
-| DB access | psycopg2 | Lightweight, no ORM needed at this scale |
-| Prompt testing | Braintrust | Dataset management, structured output scoring, prompt versioning; articles are public so no data concerns |
+| Concern | Choice | Notes |
+|---------|--------|-------|
+| Language | Python 3.11+ | type hints, f-strings |
+| LLM | Anthropic Claude | Haiku 4.5 (triage), Sonnet 4.6 (briefing summaries), Opus 4.8 (Analyst Agent) |
+| Scraping | `requests` + `beautifulsoup4` + `lxml` + `feedparser` | RSS, HTML listings, and XML sitemaps depending on the source |
+| Bot-wall bypass | `curl_cffi` (Chrome impersonation) | needed by some sources behind Akamai/Cloudflare |
+| Database | PostgreSQL | prod on Neon; local Docker for dev; a separate local DB for preprod |
+| DB access | `psycopg2` | no ORM |
+| Compute | AWS Lambda (`us-west-1`) | monitor + analyst, both deployed from this repo |
+| CI/CD | GitHub Actions | deploy on merge to `main` |
+| Discord out | Incoming webhooks | monitor alerts + health checks |
+| Discord in | Bot + API Gateway | Analyst Agent slash command (signed interactions) |
+| Web tools (Analyst) | Jina Reader/Search (`r.jina.ai` / `s.jina.ai`) | fallback for fetch/search |
 
 ---
 
-## 3. Data Models
+## 3. Subsystem A — News Monitor Pipeline
 
-### 3.1 `scrape_runs`
-Logs every scheduled execution.
+### 3.1 Source registry is the single source of truth
 
-```sql
-CREATE TABLE scrape_runs (
-    id              SERIAL PRIMARY KEY,
-    source          TEXT NOT NULL,           -- RSS feed URL or backfill category listing URL
-    started_at      TIMESTAMPTZ NOT NULL,
-    completed_at    TIMESTAMPTZ,
-    status          TEXT NOT NULL,           -- 'running' | 'completed' | 'failed'
-    articles_found  INTEGER,                 -- total articles seen
-    articles_new    INTEGER,                 -- articles not previously seen
-    error_message   TEXT
-);
-```
+`agent/sources.py` defines `SOURCES`, a dict mapping a source key → `{label, run, health_check}`:
 
-### 3.2 `articles`
-One row per discovered article URL. URL is the dedup key.
+- `label` — display name in the Discord health check
+- `run` — the monitor's run function, returning `(run_id, new_article_ids)`
+- `health_check` — kwargs for `discord.post_health_check` (`web_url`+`feed_url`, or `link_groups`)
 
-```sql
-CREATE TABLE articles (
-    id              SERIAL PRIMARY KEY,
-    url             TEXT UNIQUE NOT NULL,
-    title           TEXT,
-    published_at    TIMESTAMPTZ,
-    body_text       TEXT,
-    source          TEXT NOT NULL,
-    category        TEXT,                        -- RSS category tag; null for backfilled articles
-    tags            TEXT[],                      -- all WordPress taxonomy terms from RSS feed (e.g. ['Payer', 'Medicare Advantage']); null for backfilled articles
-    first_seen_at   TIMESTAMPTZ NOT NULL,
-    scrape_run_id   INTEGER REFERENCES scrape_runs(id)
-);
-```
+Both the production scheduler and the preprod QE tools read this one registry, so every environment runs the same sources, the same way, with identical Discord headers. Registry order defines scrape order.
 
-### 3.3 `triage_results`
-Records the two-step LLM triage decision for each article.
+**18 sources currently registered** (mix of RSS, HTML listing scraping, and sitemap):
 
-```sql
-CREATE TABLE triage_results (
-    id                  SERIAL PRIMARY KEY,
-    article_id          INTEGER UNIQUE REFERENCES articles(id),
-    triaged_at          TIMESTAMPTZ NOT NULL,
+| Key | Source | Approach |
+|---|---|---|
+| `beckers` | Becker's Payer | RSS |
+| `kff` | KFF Health News | RSS × 7 state feeds (CA, NV, CO, MO, WI, NY, NJ) |
+| `cigna` | Cigna Newsroom | RSS |
+| `sutter` | Sutter Health | HTML |
+| `uc_davis` | UC Davis Health | RSS |
+| `ucsd` | UCSD Health | HTML listing |
+| `uci` | UCI Health | HTML listing |
+| `ucla` | UCLA Health | HTML listing |
+| `ucsf` | UCSF | HTML listing |
+| `sharp` | Sharp Health | HTML listing |
+| `scripps` | Scripps Health | HTML listing |
+| `providence` | Providence CA | HTML listing |
+| `hoag` | Hoag Health | XML sitemap |
+| `john_muir` | John Muir Health | HTML listing |
+| `covered_ca` | Covered California | HTML listing (Next.js/Sanity) |
+| `healthcare_dive` | Healthcare Dive (Payers) | RSS |
+| `calpers` | CalPERS Newsroom | HTML listing |
+| `uhg` | UnitedHealth Group | HTML listing |
 
-    -- Step 1: relevance
-    is_relevant         BOOLEAN NOT NULL,    -- false = PR/soft content, discard
-    article_category    TEXT,                -- 'relationship' | 'business_change' | 'financial' | 'pr' | 'soft'
+A backlog of additional source PRs is still being merged one at a time — see §9.
 
-    -- Step 2: significance (only populated if is_relevant = true)
-    is_significant      BOOLEAN,
-    relationship_type   TEXT,                -- 'network_change' | 'acquisition' | 'termination' | 'tpa_shift' | 'provider_plan' | 'leading_indicator'
-    estimated_members   INTEGER,             -- null if not estimable
-    estimated_revenue_m NUMERIC,             -- millions of dollars, null if not estimable
+### 3.2 The pipeline: scrape → triage → brief → alert
 
-    triage_reasoning    TEXT                 -- LLM's explanation of both decisions
-);
-```
+`scheduler.py` (repo root) is registry-driven. `run_pipeline()`:
 
-### 3.4 `briefings`
-Full analysis output for articles that passed both triage steps.
+1. **Scrape every source** in registry order: `{key: SOURCES[key]['run']() for key in SOURCES}`. Each returns `(run_id, new_ids)`.
+2. **Combine** all `new_ids` into one list.
+3. **Triage** the combined list via `run_triage(combined_ids, canonical_run_id)`. The run_id of the canonical source (`_CANONICAL_SOURCE = 'beckers'`) anchors triage/briefing records for the whole run. _(Known fragility: removing `beckers` from the registry would break this anchor.)_
+4. **Post a per-source health check** to Discord (`_post_health_check` for each key), showing the triage verdict breakdown + source links.
+5. **Summarize** flagged articles via `run_summarizer(flagged_ids, canonical_run_id)`.
+6. **Send Discord alerts**: `send_alerts()` (yes/uncertain briefings) and `send_no_alerts()` (rejected articles).
 
-```sql
-CREATE TABLE briefings (
-    id                  SERIAL PRIMARY KEY,
-    article_id          INTEGER UNIQUE REFERENCES articles(id),
-    created_at          TIMESTAMPTZ NOT NULL,
-    summary             TEXT NOT NULL,
-    entities            JSONB NOT NULL,   -- [{name, role}]
-    regions             JSONB NOT NULL,   -- [state/region strings]
-    member_estimate     INTEGER,
-    revenue_estimate_m  NUMERIC,
-    sizing_reasoning    TEXT,
-    alternatives        TEXT,
-    raw_output          JSONB             -- full LLM response for debugging
-);
-```
+Two helpers support single-source operations (used by preprod QE): `list_sources()` returns the keys in order; `run_source(key)` runs one source + its health check, no triage. _(Open design question: these QE-motivated helpers live in production `scheduler.py` — keep or move to a separate helper.)_
 
----
+**Lambda entry point:** `agent/lambda_handler.py::handler` simply calls `run_pipeline()`.
 
-## 4. Build Phases
+### 3.3 Triage (Claude Haiku) — article content only
 
-### Phase 1 — Ingestion (build first)
+`agent/triage.py`, model `claude-haiku-4-5-20251001`.
 
-Goal: a working scraper that populates `scrape_runs` and `articles` with no LLM involvement. Can be run and validated independently.
+- **Single stage on article content.** The old title-screen stage was removed (AGE-196); triage now evaluates `title + body_text[:N]` directly. The `title_*` columns remain in the schema but are left NULL (legacy).
+- **Output per article:** `article_flag ∈ {yes, uncertain, no}`, confidence (1–5), scope (a target state or `national`), and a reason. Writes a `triage_results` row.
+- **Returns** the article_ids flagged `yes` or `uncertain` (borderline items are kept — false positives are preferred over misses).
+- **Geographic scope** — see §6.
 
-Deliverables:
-- DB schema created in PostgreSQL
-- Monitor scraper fetches articles from `beckerspayer.com` via RSS feed
-- Backfill scraper walks the sitemap index and fetches article pages via Playwright
-- Dedup logic prevents re-fetching known URLs
-- Every run logged to `scrape_runs` with status and counts
-- No triage or analysis — just raw storage
+### 3.4 Summarizer (Claude Sonnet) — the briefing
 
-### Phase 2 — Prompt Development (build second)
+`agent/summarizer.py`, model `claude-sonnet-4-6`. For each flagged article it writes a four-field briefing to the `briefings` table:
 
-Goal: design, test, and validate all prompts against real scraped articles before wiring them into the pipeline. Uses Braintrust.
+- `what_happened` — 2–3 sentences
+- `who` — entities + roles (· separated)
+- `impact` — members/revenue at stake, key numbers
+- `why_it_matters` — strategic significance
 
-Workflow:
-1. Pull a sample of articles from the `articles` table
-2. Hand-label them (relevant/not, significant/not, category, relationship type) to create a ground-truth dataset in Braintrust
-3. Write and iterate on the triage prompt until it scores acceptably against the dataset
-4. Repeat for each analysis sub-agent prompt (geography, economic sizing, alternatives)
-5. Lock prompt versions before proceeding to Phase 3
+### 3.5 Discord output — four channels
 
-Deliverables:
-- Braintrust project set up with labeled dataset
-- Validated triage prompt (relevance + significance in one call)
-- Validated analysis prompts (one per sub-agent)
-- Acceptable scoring threshold defined (TBD — e.g., ≥90% accuracy on relevance classification)
+`agent/discord.py` posts via four incoming webhooks:
 
-### Phase 3 — Analysis Pipeline (build third)
+| Webhook env var | Channel purpose |
+|---|---|
+| `DISCORD_WEBHOOK_URL` | `yes`-flagged briefings |
+| `DISCORD_UNCERTAIN_WEBHOOK_URL` | `uncertain`-flagged briefings |
+| `DISCORD_NO_WEBHOOK_URL` | rejected (`no`) articles |
+| `DISCORD_HEALTH_CHECK_WEBHOOK_URL` | per-source health checks + pipeline errors |
 
-Goal: wire validated prompts from Phase 2 into the production agent pipeline.
-
-Deliverables:
-- Two-step triage agent writing to `triage_results`
-- Analysis sub-agents (geography, economic sizing, alternatives) writing to `briefings`
-- Scheduler wiring Phase 1 and Phase 3 together into the full 8-hour pipeline
-
----
-
-## 5. Component Design
-
-### 5.1 Scraper (Phase 1)
-
-**Source: beckerspayer.com**
-- Fetches RSS feed at `/feed/` with `feedparser` — returns full article HTML in `content:encoded`
-- No Playwright needed; the feed is not behind Cloudflare
-- No backfill support: `?paged=N` is blocked (403), so only the current feed window (~10 items) is available. Ongoing monitoring is fine since the 8-hour schedule catches new articles before they scroll off.
-- Article body is extracted from the `content:encoded` field directly — no second HTTP request needed per article; strip HTML tags before storing
-
-**Backfill (category listing pages + CDP):**
-- Category listing page URLs (e.g. `https://www.beckerspayer.com/contracting/`) are loaded from config
-- Listing pages are Cloudflare-blocked — fetched via the same Chrome CDP session as article pages
-- Only articles inside `.entry-main__posts` are parsed — the "most read" sidebar (`.bh-most-read__cards`) is excluded
-- Each listing entry exposes a URL (`h3 a`), title (`h3 a` text), and publish date (`time[datetime]` attribute)
-- Articles older than the configured cutoff date are skipped before any article page is fetched
-- Pagination follows `/page/2/`, `/page/3/`, etc.; stops when all articles on a page are older than the cutoff, or when a page returns no URLs not already seen this crawl (cross-page sticky/featured duplicates)
-- URLs already in `articles` are skipped on the listing page — no CDP fetch for known URLs
-- New article pages are loaded via Chrome CDP (headed Chrome required — headless Playwright is Cloudflare-blocked)
-- Extracts title from `article h1`, date from `<time datetime>`, body from `.entry-content`, tags from `NewsArticle` JSON-LD `keywords`
-- Reuses a single browser session across all fetches; adds a short delay between page loads
-
-**Dedup logic:** Before processing an article, check `SELECT 1 FROM articles WHERE url = $1`. If it exists, skip it entirely — no LLM call, no re-processing.
-
-### 5.2 Triage Agent (Phase 2)
-
-Model: `claude-haiku-4-5` (fast and cheap — runs on every new article)
-
-Input: article title + body text
-
-**Two-step triage in a single LLM call:**
-
-**Step 1 — Relevance:** Is this article about a relationship change, business change, or financial development — or is it generic PR content or a soft qualitative story?
-
-- Relevant categories: `relationship`, `business_change`, `financial`
-- Discard categories: `pr` (press releases, awards, sponsorships, community news), `soft` (opinion, qualitative trends with no named parties or dollar figures)
-- If `is_relevant = false`, stop. Do not proceed to Step 2.
-
-**Step 2 — Significance:** Does this story meet the threshold?
-- Estimate member count and revenue impact from article text
-- Flag as significant if estimated members ≥ 1,000 OR estimated revenue ≥ $1M
-- Identify relationship type if applicable
-
-Output: structured JSON written to `triage_results`
-
-```json
-{
-  "is_relevant": true,
-  "article_category": "relationship",
-  "is_significant": true,
-  "relationship_type": "network_change",
-  "estimated_members": 45000,
-  "estimated_revenue_m": 120.0,
-  "triage_reasoning": "Article describes Cigna terminating its contract with..."
-}
-```
-
-### 5.3 Analysis Agent (Phase 2)
-
-Model: `claude-sonnet-4-6` (quality — runs only on flagged articles)
-
-Triggered when `is_relevant = true` AND `is_significant = true`. Three focused sub-calls:
-
-**Sub-agent 1 — Geography**
-- Input: article text
-- Output: list of affected states/regions
-
-**Sub-agent 2 — Economic Sizing**
-- Input: article text + triage estimates as prior
-- Output: refined member count, revenue estimate, sizing reasoning
-
-**Sub-agent 3 — Alternatives**
-- Input: article text + entities + regions
-- Output: narrative describing options available to affected parties
-
-Results assembled into a `briefings` row.
-
-### 5.4 Scheduler (Phase 3)
-
-A system cron job invokes the monitor script every 8 hours. Because the process exits after each run, a restart or reboot triggers an immediate run — no state persistence needed.
-
-```
-0 */8 * * * /path/to/.venv/bin/python -m agent.scraper
-```
-
----
-
-## 6. Processing Flow
+Message builders: `send_alerts()`, `send_no_alerts()`, `post_health_check(label, articles, web_url=…, feed_url=…  / link_groups=…)` (retries 3×; content is truncated to stay under Discord's 2000-char limit), and `post_error()`.
 
 ```mermaid
 flowchart TD
-    A([Cron fires]) --> B[Open scrape_run\nstatus='running']
-    B --> C[Fetch beckerspayer.com\nRSS feed]
-    C --> D[For each article entry]
-    D --> E{URL in\narticles table?}
-    E -- Yes --> D
-    E -- No --> F[Fetch article body]
-    F --> G[INSERT into articles]
-    G --> H[Triage Agent\nStep 1: relevant?]
-    H -- pr/soft --> Skip[mark not relevant\nINSERT triage_result]
-    Skip --> D
-    H -- relevant --> I[Step 2: significant?]
-    I -- below threshold --> Skip2[mark not significant\nINSERT triage_result]
-    Skip2 --> D
-    I -- significant --> J[Analysis Agent\nINSERT into briefings]
-    J --> D
-    D -- done --> K[Update scrape_run\nstatus='completed']
-    K --> L([end])
-    B -. exception .-> M[Update scrape_run\nstatus='failed']
+    A([Lambda timer fires]) --> B[run_pipeline]
+    B --> C[Scrape all 18 sources<br/>each returns run_id + new_ids]
+    C --> D[Combine new article ids]
+    D --> E[Triage · Haiku<br/>per article: yes / uncertain / no]
+    E --> F[Post per-source health checks]
+    E --> G[Summarize flagged · Sonnet<br/>write briefings]
+    G --> H[send_alerts → yes / uncertain channels]
+    E --> I[send_no_alerts → no channel]
 ```
 
 ---
 
-## 7. Project Structure
+## 4. Subsystem B — Analyst Agent
 
+An on-demand research agent, triggered by the `/analysis <query>` Discord slash command. Deployed as the `analyst-handler` Lambda, which runs in two modes.
+
+### 4.1 Two-mode Lambda, deferred-response pattern
+
+Discord requires an interaction response within ~3 seconds, but analysis takes minutes. So:
+
+- **Lambda A (interactions mode, `agent/analyst/interactions.py`)** — receives the signed Discord interaction via API Gateway, verifies the Ed25519 signature, answers `PING`, and for `/analysis` posts a **type-5 deferred response** straight to the Discord API (so the user sees "thinking…"), then invokes **Lambda B asynchronously** (`boto3 … InvocationType="Event"`) and returns. No threads, no timeout race.
+- **Lambda B (engine mode, `agent/analyst/engine.py`)** — runs the Claude tool loop, posts progress + the final analysis back to the channel, and persists the conversation.
+
+Public endpoint is an API Gateway HTTP API (Lambda Function URLs are blocked by account policy in this account).
+
+### 4.2 Claude tool loop + fact-check pass
+
+`engine.py`, model `claude-opus-4-8`:
+
+- **Tools** (`agent/analyst/tools/`): `lookup_regulatory_rules`, `search_web`, `fetch_url`. Up to 20 tool calls per loop.
+- **Research protocol** (system prompt): framed as an analyst for Elevance Health (Anthem Blue Cross CA); call `lookup_regulatory_rules` first, then search/read ≥3 sources, then emit a structured analysis (verdict + 3–5 findings + bottom line + "ask me about").
+- **`fetch_url` fallback:** standard HTTP + BeautifulSoup → Jina Reader (`r.jina.ai`) on 403/PDF/error. `search_web` uses Jina Search (`s.jina.ai`).
+- **Fact-check loop:** a second Opus pass re-verifies the claims with the same tools and posts findings to a Discord thread, returning a corrected analysis with merged citations.
+
+### 4.3 Persistence
+
+`agent/analyst/persistence.py` stores conversation state in the `conversations` table (Neon Postgres): `id`, `messages` (JSONB), `created_at`, `updated_at`. CRUD: `create/load/update_conversation`. A `/analysis` call may reference a prior `conversation_id` to continue a thread.
+
+```mermaid
+sequenceDiagram
+    participant U as User (Discord)
+    participant GW as API Gateway
+    participant A as Lambda A (interactions)
+    participant B as Lambda B (engine)
+    participant DB as Neon (conversations)
+    U->>GW: /analysis <query>
+    GW->>A: signed interaction
+    A->>U: type 5 deferred ("thinking…")
+    A-->>B: async invoke (Event)
+    B->>DB: load/create conversation
+    B->>B: Claude tool loop (search_web, fetch_url, rules)
+    B->>B: fact-check pass
+    B->>DB: update conversation
+    B->>U: final analysis + citations
 ```
-health-insurance-news-agent/
-├── agent/
-│   ├── scraper.py          # Playwright scraping logic (Phase 1)
-│   ├── triage.py           # Two-step triage LLM agent (Phase 2)
-│   ├── analysis.py         # Analysis sub-agents (Phase 2)
-│   └── briefing.py         # Assembles briefing from sub-agent outputs (Phase 2)
-├── db/
-│   ├── connection.py       # psycopg2 connection pool
-│   └── schema.sql          # All CREATE TABLE statements
-├── scheduler.py            # Cron entry point (Phase 3)
-├── config.py               # ENV vars (DB URL, API key, schedule interval)
-├── requirements.txt
-└── tests/
-```
+
+Fuller diagrams: `docs/a2/sequence-diagrams.md`.
 
 ---
 
-## 8. Testing
+## 5. Data Models
 
-Unit tests cover Phase 1 scraper code. Prompt quality is evaluated separately via Braintrust (Phase 2) — these are distinct concerns and should not be conflated. No unit test should hit a live HTTP endpoint or a live database. HTTP is mocked with fixture files and the `responses` library; the DB layer is mocked with `unittest.mock`.
+Authoritative schema: `db/schema.sql`. Five tables, shared by both subsystems.
 
-**Test names are behavioral specs.** A test name should state the expected outcome and the condition under which it holds — not describe the test setup. Pattern: `test_<function>_<expected outcome>_<when condition>`. Example: `test_already_seen_returns_true_when_url_exists_in_db`. Reading the full test suite by name should read like a specification of the system.
+### 5.1 `scrape_runs` — one row per source run
+`id`, `source`, `started_at`, `completed_at`, `status` (`running`/`completed`/`failed`), `articles_found`, `articles_new`, `error_message`.
 
-**Write tests before code.** Specs are written as plain English behavioral statements first, then translated into declaratively-named tests, then code is written to make them pass. Tests written after code are observations, not specs.
+### 5.2 `articles` — one row per discovered URL (URL is the dedup key)
+`id`, `url` (UNIQUE), `title`, `published_at`, `body_text`, `source`, `category` (first URL path segment), `tags` (TEXT[]), `first_seen_at`, `scrape_run_id` → `scrape_runs`.
+
+### 5.3 `triage_results` — the triage decision per article
+`id`, `article_id` → `articles`, `scrape_run_id`, the **legacy** `title_flag/title_confidence/title_scope/title_reason` (now always NULL — title stage removed, AGE-196), the live `article_flag/article_confidence/article_summary/article_scope/article_reason`, `model`, `triaged_at`, `discord_no_sent_at`.
+
+### 5.4 `briefings` — the published briefing
+`id`, `article_id`, `triage_result_id`, `scrape_run_id`, `what_happened`, `who`, `impact`, `why_it_matters`, `model`, `created_at`, `discord_sent_at`.
+
+### 5.5 `conversations` — Analyst Agent state
+`id`, `messages` (JSONB), `created_at`, `updated_at`.
 
 ---
 
-## 9. Configuration (Environment Variables)
+## 6. Geographic Scope (Triage Targets)
 
-| Variable | Description |
-|----------|-------------|
-| `ANTHROPIC_API_KEY` | Claude API key |
-| `DATABASE_URL` | PostgreSQL connection string |
-| `MONITOR_INTERVAL_HOURS` | Scrape interval (default: 8) |
+Triage is scoped to seven states (kept in sync with `CLAUDE.md`):
+
+- **Tier 1:** CA, NV, CO, MO, WI
+- **Tier 2:** NY, NJ
+
+Three relevance tiers: **National** (ACA/federal→state funding/single-payer — flagged even without a named state), **Tier 1 state-level**, **Tier 2 state-level**. The authoritative California provider watchlist is `docs/CA_Facility_List.md` (37 parent health systems).
 
 ---
 
-## 10. Open Questions
+## 7. Deployment & Infrastructure
 
-| # | Question | Why it matters | Status |
-|---|----------|----------------|--------|
-| Q1 | How are briefings surfaced to Eric beyond the DB? | The `briefings` table is the output; downstream delivery (email, Slack, file) is not decided. | Deferred to Phase 3 |
-| Q2 | Scheduler persistence | Resolved — cron job, process exits after each run, restarts trigger immediate execution. | Closed |
+Two GitHub Actions workflows, both on push to `main`:
+
+| Workflow | Deploys | Trigger | Build |
+|---|---|---|---|
+| `.github/workflows/deploy.yml` | Lambda `health-insurance-monitor` | any push to `main` | deps → `./package`, add `agent/` `db/` `config.py` `scheduler.py`, zip → S3 (`health-insurance-monitor-deploy`) → `update-function-code` |
+| `.github/workflows/deploy-analyst.yml` | Lambda `analyst-handler` | push to `main` touching `agent/analyst/**` etc., or manual | vendored manylinux wheels (PyNaCl, anthropic, psycopg2, bs4…) + `agent/analyst/` + `docs/regulatory-rules.md`, direct `update-function-code` |
+
+- **Region / account:** `us-west-1` / `494883819786`. **Deploy IAM user:** `github-actions-deploy` (Actions secrets `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`).
+- **Monitor scheduling:** the `health-insurance-monitor` Lambda runs on a recurring AWS trigger (EventBridge). The schedule rule is configured in AWS, not in this repo — confirm cadence in the console.
+- **Analyst infra:** API Gateway (managed by Terraform under `infra/analyst/`); the Lambda itself and its env/IAM were set up manually (a reproducibility gap — see `docs/working-session.md`). The IAM role grants `analyst-handler` permission to self-invoke (Lambda A → Lambda B).
+- **Logs:** CloudWatch `/aws/lambda/health-insurance-monitor` and `/aws/lambda/analyst-handler`.
+
+> **Verification standard (from `CLAUDE.md`):** after any pipeline change, don't trust unit tests alone — deploy, invoke the Lambda against live sources, check CloudWatch for the changed code path, and check the `triage_results`/`articles` tables.
+
+---
+
+## 8. Preprod Environment & QE Tooling
+
+A local sandbox that runs the exact pipeline code against isolated config, so scraper/pipeline changes can be verified before production. (The Lambda handler is just `run_pipeline()`, so a local run is a faithful sim.)
+
+- **Isolated DB:** local Postgres `health_insurance_news_preprod` (schema from `db/schema.sql`).
+- **Isolated Discord:** a PreProduction channel category — `p-system` (health checks), `p-alerts`, `p-alerts-maybe`, `p-alerts-no` — with webhooks in a gitignored `.env.preprod` at the repo root.
+- **Safety guard:** `qa/lib/preprod_env.py` refuses to run unless the config really is preprod (DB name + the `p-system` webhook id must match) — prevents an accidental prod run.
+- **QE commands (`qa/`):** `preprod.pipeline.run.py` (whole pipeline), `preprod.pipeline.sources.list.py` / `preprod.pipeline.sources.run.py <source>` (one source, scrape + health check, no triage), `preprod.db.rebuild.py` / `preprod.db.truncate.py` / `preprod.db.status.py`. Runbook: `qa/README.md`.
+- **How QE works:** the Quality Engineer tests from the issue contract (black-box), inspects via psql, the PreProduction Discord channels, and the run's stdout — never by reading implementation source.
+
+---
+
+## 9. Source Roster & Backlog
+
+**Live on `main`:** the 18 sources in §3.1.
+
+**Backlog — monitors written but not yet merged** (each predates the `SOURCES` registry, so each needs: rebase, re-wire to `SOURCES`, re-verify the scraper, QE pass, merge): PIH Health (#65, AGE-170), SCAN Health Plan (#66, AGE-169), DMHC press releases (#67, AGE-173), Aetna (#68, AGE-172), CalOptima Health (#69, AGE-171), City of Hope (#70, AGE-84). Covered California, Healthcare Dive, CalPERS, and UnitedHealth (#61–64) have already been merged through this process.
+
+---
+
+## 10. Configuration (Environment Variables)
+
+| Variable | Used by |
+|---|---|
+| `DATABASE_URL` | both — Postgres connection (prod Neon / local / preprod) |
+| `ANTHROPIC_API_KEY` | both — Claude API |
+| `DISCORD_WEBHOOK_URL`, `DISCORD_UNCERTAIN_WEBHOOK_URL`, `DISCORD_NO_WEBHOOK_URL`, `DISCORD_HEALTH_CHECK_WEBHOOK_URL` | monitor — alert + health-check channels |
+| `DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | Analyst Agent — signed interactions + bot posting |
+| `JINA_API_KEY` | Analyst Agent — Jina Reader/Search |
+| `AWS_REGION`, `AWS_LAMBDA_FUNCTION_NAME` | Analyst Agent — self-invocation |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | CI/CD deploy (GitHub Actions secrets) |
+| `BECKERS_PAYER_FEED_URL` | monitor — Becker's feed (via `config.py`) |
+
+`.env.preprod` overrides `DATABASE_URL` and the four Discord webhook URLs; `ANTHROPIC_API_KEY`/`JINA_API_KEY` fall through from `.env`.
+
+---
+
+## 11. Testing
+
+Unit tests cover scraper, triage, summarizer, and Discord logic. No unit test hits a live HTTP endpoint or live DB — HTTP is mocked with fixtures + the `responses` library; the DB layer with `unittest.mock`. Run with `pytest`.
+
+**Test names are behavioral specs** — `test_<function>_<expected outcome>_<when condition>` (e.g. `test_already_seen_returns_true_when_url_exists_in_db`). Reading the suite by name should read like a specification. **Assert on outcomes** (what was written/returned), not on call counts.
+
+Unit tests are necessary but not sufficient for pipeline changes — see the verification standard in §7 and the monitor-verification standard in `CLAUDE.md`.
 
 ---
 
 ## Appendix A — beckerspayer.com Technical Reference
 
-Everything known about the Becker's Payer site as of 2026-06-21. Update this section when new findings change the scraping approach.
+Reference for the original Becker's Payer source (`beckers`). Still accurate; retained for maintenance.
 
 ### A.1 Site Structure
+Becker's Payer is part of the Becker's Healthcare network, focused on payers: contracting, network changes, M&A, reimbursement, policy.
 
-Becker's Payer is one of several sites in the Becker's Healthcare network. It is editorially focused on health insurance payers: contracting, network changes, M&A, reimbursement, and policy.
-
-**Top-level navigation sections and their categories:**
-
-| Section | Categories |
-|---------|-----------|
-| Strategy | Financial, Legal, M&A, Payer Issues, Rankings & Ratings, Virtual Care |
-| Leadership & Workforce | Executive Moves, Leadership, Workforce |
-| Policy | Contracting, Policy Updates, Research & Analysis |
-
-**URL patterns:**
-- Category article: `/category/article-slug/`
-- Tagged article: `/category/tag/article-slug/`
-
-**Tags (WordPress tags, not sub-categories):** Found within Payer Issues: `medicare-advantage`, `medicaid`, `aca`. An article can carry multiple tags. Other categories (e.g., Financial, Contracting) have no observed tags — articles go directly to `/category/article-slug/`.
-
-**Publish rate:** ~5 articles/day across all categories.
-
----
+- **Sections → categories:** Strategy (Financial, Legal, M&A, Payer Issues, Rankings & Ratings, Virtual Care); Leadership & Workforce (Executive Moves, Leadership, Workforce); Policy (Contracting, Policy Updates, Research & Analysis).
+- **URL patterns:** category article `/category/article-slug/`; tagged article `/category/tag/article-slug/`.
+- **Tags** (WordPress tags under Payer Issues): `medicare-advantage`, `medicaid`, `aca`. Publish rate ~5 articles/day.
 
 ### A.2 RSS Feed
-
-| Property | Value |
-|----------|-------|
-| URL | `https://www.beckerspayer.com/feed/` |
-| Items returned | 10 (fixed) |
-| Body content | Full article HTML in `content:encoded` — no second HTTP request needed |
-| Cloudflare | Not blocked |
-| Feed window | ~2 days at current publish rate |
-
-**Category/tag feeds** (e.g., `/payer/feed/`, `/contracting/feed/`) return **403** — Cloudflare blocks all sub-path feeds.
-
-**Query parameters** to expand item count (e.g., `?posts_per_page=50`, `?count=50`) also return **403** — any query string on the feed URL is blocked.
-
----
+`https://www.beckerspayer.com/feed/` — 10 items (fixed), full article HTML in `content:encoded` (no second request needed), not Cloudflare-blocked, ~2-day window. Category/tag feeds (`/payer/feed/`) and any query string (`?posts_per_page=50`) return **403**.
 
 ### A.3 Article Pages
-
-| Property | Value |
-|----------|-------|
-| Direct HTTP fetch | **403** — Cloudflare blocks all article page requests |
-| Headed Chrome | Accessible — Cloudflare passes real browser sessions |
-| Body selector | `.entry-content` |
-| Title selector | `article h1` |
-| Date | `<time>` element; `datetime` attribute preferred, fallback to `innerText` |
-| Tags | Not visible in the UI — only "Legal" or similar section label is shown. Full tag set is in the `keywords` field of the `NewsArticle` JSON-LD block (`<script type="application/ld+json">`). Tags are lowercase in JSON-LD vs mixed case in the RSS feed. |
-
----
+Direct HTTP fetch is **403** (Cloudflare); headed Chrome passes. Body selector `.entry-content`, title `article h1`, date `<time datetime>`, tags from the `NewsArticle` JSON-LD `keywords` field (lowercase, vs mixed case in RSS).
 
 ### A.4 Sitemap
-
-| Property | Value |
-|----------|-------|
-| Index URL | `https://www.beckerspayer.com/sitemap_index.xml` |
-| Cloudflare | Not blocked |
-| Post sitemaps | 16 files: `post-sitemap1.xml` through `post-sitemap16.xml` |
-| Coverage | 2013 to present |
-| Fields per entry | `<loc>` (URL), `<lastmod>` (date) |
-
-Post sitemap files are accessible via plain `requests`. Each contains `<loc>` and `<lastmod>` for every article — sufficient for date-filtered backfill without fetching article pages.
-
----
+Index `https://www.beckerspayer.com/sitemap_index.xml` — not blocked; 16 post sitemaps (`post-sitemap1..16.xml`), 2013→present, `<loc>` + `<lastmod>` per entry. Sufficient for date-filtered backfill without fetching article pages.
 
 ### A.5 Backfill
+RSS pagination is blocked (A.2), so backfill uses category listing pages via Chrome CDP (Cloudflare blocks plain `requests` to listing pages). Parse `.entry-main__posts article` only (excludes "most read" sidebar), skip URLs already in `articles` and articles older than the cutoff, paginate `/page/N/` until the cutoff is hit. CDP setup:
 
-Pagination on the RSS feed is blocked (see A.2). The backfill path uses category listing pages instead:
-
-1. Load category listing page URLs from config (e.g. `/contracting/`)
-2. Fetch each listing page via Chrome CDP — Cloudflare blocks plain `requests` to listing pages
-3. Parse article URLs and publish dates from `.entry-main__posts article` entries only — excludes the "most read" sidebar
-4. Skip articles older than the cutoff date and URLs already in `articles`
-5. Paginate through `/page/N/` until cutoff is reached, no more pages exist, or a page returns no new URLs (sticky/featured duplicates)
-6. Fetch qualifying article pages using the same **Chrome CDP** session
-
-**CDP setup (required for backfill):** Quit Chrome completely, then launch with:
 ```
 '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-debug
 ```
-The `--user-data-dir` flag is required — without it, Chrome reuses an existing session that doesn't have debugging enabled.
 
-The scraper connects via `playwright.chromium.connect_over_cdp("http://localhost:9222")` and reuses the existing browser session.
+Connect via `playwright.chromium.connect_over_cdp("http://localhost:9222")`. Backfill is a laptop-only, manual operation — it is not part of the Lambda pipeline.
