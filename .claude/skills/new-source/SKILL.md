@@ -18,7 +18,13 @@ For whichever approach works, confirm:
 
 **Bot/scraping protection check**: verify the response contains actual article content — not a Cloudflare challenge page, CAPTCHA, or empty body. Signs of blocking: HTTP 403, response body containing "Just a moment", "Checking your browser", or no article links found.
 
-If blocked, try once with a realistic `User-Agent` header (e.g. `Mozilla/5.0 ...`). If still blocked, document it as unsupported and stop — do not attempt Playwright, Google News RSS, or any JS rendering. Google News RSS is explicitly off the table: it provides aggregated coverage (not guaranteed), Google-wrapped URLs (no canonical article URL accessible via HTTP), and title-only body text.
+If blocked, escalate through the sanctioned fallbacks in this order — stop at the first that returns real article content:
+
+1. **Realistic `User-Agent` header** (e.g. `Mozilla/5.0 ...`) — try once on the plain HTTP GET.
+2. **Jina Reader** (`agent.analyst.tools.fetch_url.jina_fetch`) — the repo's authenticated reader proxy. This is the preferred way past a 403/bot wall. It renders the page server-side and returns clean markdown; pass `target_selector` to scope to the content region, or `engine='browser'` for JS-challenge sites (e.g. Vercel). Jina returns HTTP 200 even when it hits a block, so verify the body is real content, not an embedded Cloudflare/"Access Denied"/Vercel-checkpoint page. Used by `dmhc_monitor.py`, `caloptima_monitor.py`, `pih_health_monitor.py`.
+3. **TLS impersonation / `curl_cffi`** — **last resort, requires Eric's explicit approval before you use it.** This is bot-evasion: it forges the TLS handshake to look like real Chrome (`impersonate='chrome120'`) to get past fingerprint-based filters that Jina can't clear. Fragile (breaks if the site escalates to an interactive JS challenge) and the one method that disguises what we are, so it is gated on a per-source decision — do not reach for it on your own. If you think a source needs it, document that Jina failed and stop; ask Eric. The only source currently on this path is City of Hope (`agent/city_of_hope_monitor.py`), confined to that one file.
+
+If every fallback above fails (or curl_cffi is not approved), document the source as unsupported and stop. Never use Playwright, Selenium, or any JS rendering in a monitor, and never use Google News RSS — it provides aggregated coverage (not guaranteed), Google-wrapped URLs (no canonical article URL accessible via HTTP), and title-only body text.
 
 Document your findings before proceeding.
 
