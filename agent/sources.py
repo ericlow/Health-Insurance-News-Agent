@@ -33,6 +33,7 @@ from agent.uhg_monitor import run_monitor as uhg_run_monitor, LISTING_URL as UHG
 from agent.pih_health_monitor import run_monitor as pih_health_run_monitor, LISTING_URL as PIH_HEALTH_LISTING_URL
 from agent.scan_monitor import run_monitor as scan_run_monitor, LISTING_URL as SCAN_LISTING_URL
 from agent.dmhc_monitor import run_monitor as dmhc_run_monitor, LISTING_URL as DMHC_LISTING_URL
+from agent.aetna_monitor import run_monitor as aetna_run_monitor, LISTING_URL as AETNA_LISTING_URL
 from config import BECKERS_PAYER_FEED_URL
 
 SOURCES = {
@@ -58,4 +59,5 @@ SOURCES = {
     "pih_health": {"label": "PIH Health",       "run": pih_health_run_monitor,  "health_check": {"web_url": PIH_HEALTH_LISTING_URL, "feed_url": PIH_HEALTH_LISTING_URL}},
     "scan":       {"label": "SCAN Health Plan", "run": scan_run_monitor,        "health_check": {"web_url": SCAN_LISTING_URL, "feed_url": SCAN_LISTING_URL}},
     "dmhc":       {"label": "DMHC Newsroom",    "run": dmhc_run_monitor,        "health_check": {"web_url": DMHC_LISTING_URL, "feed_url": DMHC_LISTING_URL}},
+    "aetna":      {"label": "Aetna (CVS Health)", "run": aetna_run_monitor,     "health_check": {"web_url": AETNA_LISTING_URL, "feed_url": AETNA_LISTING_URL}},
 }

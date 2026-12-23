@@ -14,6 +14,7 @@ EXPECTED_KEYS = {
     "pih_health",
     "scan",
     "dmhc",
+    "aetna",
 }
 
 
