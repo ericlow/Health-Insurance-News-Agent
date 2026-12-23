@@ -11,6 +11,7 @@ EXPECTED_KEYS = {
     "healthcare_dive",
     "calpers",
     "uhg",
+    "pih_health",
 }
 
 
