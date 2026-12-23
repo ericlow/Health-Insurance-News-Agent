@@ -86,6 +86,10 @@ def _fetch_article_body(url: str) -> str | None:
         soup = BeautifulSoup(resp.text, 'html.parser')
         main = soup.find('main')
         container = main or soup
+        # Drop the blog-subscription widget — it injects a "Keep an eye on your inbox…"
+        # newsletter paragraph into every article that is site chrome, not release content.
+        for widget in container.select('.block-blog-subscription-form'):
+            widget.decompose()
         paragraphs = [
             p.get_text(strip=True)
             for p in container.find_all('p')

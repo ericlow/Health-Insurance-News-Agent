@@ -38,6 +38,9 @@ _ARTICLE_HTML = """
   <main>
     <p>PHOENIX AND LOS ANGELES - A new study by City of Hope scientists found a biomarker.</p>
     <p>The researchers reported the result in a peer-reviewed journal.</p>
+    <div class="block-blog-subscription-form">
+      <p>Keep an eye on your inbox for the latest City of Hope news and research breakthroughs.</p>
+    </div>
   </main>
 </body></html>
 """
@@ -99,6 +102,7 @@ def test_fetch_article_body_scopes_to_main():
     assert 'PHOENIX AND LOS ANGELES' in body
     assert 'peer-reviewed journal' in body
     assert 'Site nav' not in body  # header outside <main> excluded
+    assert 'Keep an eye on your inbox' not in body  # blog-subscription widget stripped
 
 
 def test_fetch_article_body_returns_none_on_error():
