@@ -13,7 +13,7 @@ SOURCES maps a source key -> {
 Order defines the order sources are scraped and health checks are posted.
 """
 from agent.scraper import run_scrape
-from agent.kff_monitor import run_monitor as kff_run_monitor, FEED_URLS as KFF_FEED_URLS
+from agent.kff_monitor import run_monitor as kff_run_monitor, STATE_LINK_GROUPS as KFF_STATE_LINK_GROUPS
 from agent.cigna_monitor import run_monitor as cigna_run_monitor, FEED_URL as CIGNA_FEED_URL
 from agent.sutter_monitor import run_monitor as sutter_run_monitor, FEED_URL as SUTTER_FEED_URL
 from agent.uc_davis_monitor import run_monitor as uc_davis_run_monitor, FEED_URL as UC_DAVIS_FEED_URL
@@ -30,9 +30,8 @@ from config import BECKERS_PAYER_FEED_URL
 
 SOURCES = {
     "beckers":    {"label": "Becker's Payer",   "run": run_scrape,              "health_check": {"web_url": "https://www.beckerspayer.com/", "feed_url": BECKERS_PAYER_FEED_URL}},
-    # NOTE: KFF's 7-state web+feed display is PR #75 (open). When #75 merges, replace this
-    # entry's health_check with {"link_groups": STATE_LINK_GROUPS} from agent.kff_monitor.
-    "kff":        {"label": "KFF Health News",  "run": kff_run_monitor,         "health_check": {"web_url": "https://kffhealthnews.org/", "feed_url": KFF_FEED_URLS[0]}},
+    # KFF shows all 7 target states, each with its own web + feed link (AGE-197 / #75).
+    "kff":        {"label": "KFF Health News",  "run": kff_run_monitor,         "health_check": {"link_groups": KFF_STATE_LINK_GROUPS}},
     "cigna":      {"label": "Cigna Newsroom",   "run": cigna_run_monitor,       "health_check": {"web_url": "https://newsroom.cigna.com/", "feed_url": CIGNA_FEED_URL}},
     "sutter":     {"label": "Sutter Health",    "run": sutter_run_monitor,      "health_check": {"web_url": "https://vitals.sutterhealth.org/", "feed_url": SUTTER_FEED_URL}},
     "uc_davis":   {"label": "UC Davis Health",  "run": uc_davis_run_monitor,    "health_check": {"web_url": "https://health.ucdavis.edu/news/", "feed_url": UC_DAVIS_FEED_URL}},
