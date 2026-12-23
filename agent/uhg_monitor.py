@@ -72,6 +72,11 @@ def _fetch_listing() -> list[dict]:
 def _fetch_article_body(url: str) -> str | None:
     try:
         resp = http_utils.get(url)
+        # A stale/removed article URL 301s to page-not-found.html, which returns HTTP 200
+        # with extractable copy — without this guard the fallback below would store that
+        # "page could not be found" text as the article body (a garbage row, dead URL).
+        if 'page-not-found' in resp.url:
+            return None
         soup = BeautifulSoup(resp.content, 'html.parser')
         # uhg-storybody works for both press releases and story-type articles
         content = soup.find('div', class_='uhg-storybody') or soup.find('div', class_='body-copy-component')
