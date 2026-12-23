@@ -1,31 +1,49 @@
-import re
-import requests
-from bs4 import BeautifulSoup
-from datetime import datetime, timezone, timedelta
+"""CalOptima Health newsroom monitor.
 
+CalOptima is the Orange County Medi-Cal managed-care plan now entering Covered California
+for 2027 — carrier-entry and network-partnership signals this project cares about.
+
+The site (Next.js on Vercel) is gated by a Vercel Security Checkpoint (a JS bot challenge):
+direct requests and a browser User-Agent get the checkpoint page or a 429, and the XML
+sitemap the original PR relied on is behind it too. Jina Reader's DEFAULT engine also hits
+the challenge — but its BROWSER engine renders the JS and returns the real content, so we
+fetch everything through Jina with engine="browser" (the repo's sanctioned fetch path, not
+a bot-evasion dependency).
+
+- Listing (/about-us/press-releases): Jina browser markdown renders each release as a
+  "## [Title](https://www.caloptima.org/en/about-us/press-releases/<slug>)" heading-link.
+  The page exposes the ~10 most recent releases (no dates there).
+- Article page: body is the Jina markdown; the publish date is the dateline in the body
+  (e.g. "ORANGE, Calif. (October 1, 2026) —"), parsed as the first "Month DD, YYYY".
+
+Dedup key: the article URL. Body + date are fetched only for new articles (after dedup).
+Historical backfill is not available (the sitemap is behind the challenge); this watches
+the recent releases the listing exposes, which is what ongoing monitoring needs.
+"""
+import re
+from datetime import datetime, timezone
+
+from agent.analyst.tools.fetch_url import jina_fetch
 from db.connection import get_connection, release_connection
 
 SOURCE = 'caloptima.org'
-LISTING_URL = 'https://www.caloptima.org/sitemap.xml'
-BASE_URL = 'https://www.caloptima.org'
+LISTING_URL = 'https://www.caloptima.org/about-us/press-releases'
+_ENGINE = 'browser'  # Vercel JS challenge — default Jina engine is blocked
+_BODY_MARKER = 'Markdown Content:'
+# Jina's browser engine usually clears the Vercel challenge, but intermittently returns the
+# checkpoint page itself — detect it and retry rather than storing it as content.
+_CHECKPOINT_MARKER = 'Vercel Security Checkpoint'
+_ATTEMPTS = 3
 
-_LOOKBACK_DAYS = 30
-
-# Vercel WAF blocks the shared http_utils UA (Mozilla/5.0 compatible/bot-style).
-# A full browser UA string passes the challenge.
-# ponytail: per-monitor session, replace with http_utils if WAF policy relaxes
-_HEADERS = {
-    'User-Agent': (
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
-        'AppleWebKit/537.36 (KHTML, like Gecko) '
-        'Chrome/120.0.0.0 Safari/537.36'
-    ),
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.5',
-}
-
-_session = requests.Session()
-_session.headers.update(_HEADERS)
+# Heading-link to a press-release article in the listing markdown.
+_ITEM_RE = re.compile(
+    r'\[([^\]]+)\]\((https://www\.caloptima\.org/[^)\s]*/about-us/press-releases/[^)\s]+)\)'
+)
+# Dateline date in an article body, e.g. "ORANGE, Calif. (October 1, 2026) —".
+_DATE_RE = re.compile(
+    r'(January|February|March|April|May|June|July|August|September|October|November|December)'
+    r'\s+\d{1,2},\s+\d{4}'
+)
 
 
 def run_monitor() -> tuple[int, list[int]]:
@@ -37,10 +55,11 @@ def run_monitor() -> tuple[int, list[int]]:
         for entry in entries:
             if _already_seen(conn, entry['url']):
                 continue
-            result = _fetch_article_body(entry['url'])
-            if result is None:
+            published_at, body_text = _fetch_article(entry['url'])
+            if body_text is None:
                 continue
-            entry['title'], entry['body_text'] = result
+            entry['published_at'] = published_at
+            entry['body_text'] = body_text
             article_id = _insert_article(conn, entry, run_id)
             if article_id:
                 new_ids.append(article_id)
@@ -55,37 +74,32 @@ def run_monitor() -> tuple[int, list[int]]:
         release_connection(conn)
 
 
+def _fetch_rendered(url: str) -> str | None:
+    """Jina browser-engine fetch, retried until it clears the Vercel checkpoint."""
+    for _ in range(_ATTEMPTS):
+        markdown = jina_fetch(url, engine=_ENGINE, timeout=90)
+        if markdown and _CHECKPOINT_MARKER not in markdown:
+            return markdown
+    return None
+
+
 def _fetch_listing() -> list[dict]:
-    resp = _session.get(LISTING_URL, timeout=30)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.content, 'xml')
-    cutoff = datetime.now(timezone.utc) - timedelta(days=_LOOKBACK_DAYS)
+    markdown = _fetch_rendered(LISTING_URL)
+    if not markdown:
+        raise RuntimeError('Jina returned no content for the CalOptima press-releases listing')
+    seen = set()
     entries = []
-    for url_el in soup.find_all('url'):
-        loc = url_el.find('loc')
-        lastmod = url_el.find('lastmod')
-        if not loc:
+    for title, url in _ITEM_RE.findall(markdown):
+        # Only article pages (slug after press-releases/), not the listing page itself.
+        if url.rstrip('/').endswith('/press-releases'):
             continue
-        url = loc.text.strip()
-        # Only English press-release article pages (skip listing page and localized variants)
-        if '/about-us/press-releases/' not in url:
+        if url in seen:
             continue
-        if any(f'/{lang}/' in url for lang in ('fa-ir', 'ar-eg', 'ko-kr', 'vi-vn', 'es-mx', 'zh-tw', 'ru-ru', 'en')):
-            continue
-        published_at = None
-        if lastmod:
-            try:
-                published_at = datetime.fromisoformat(lastmod.text.replace('Z', '+00:00'))
-                if published_at.tzinfo is None:
-                    published_at = published_at.replace(tzinfo=timezone.utc)
-                if published_at < cutoff:
-                    continue
-            except ValueError:
-                pass
+        seen.add(url)
         entries.append({
             'url': url,
-            'title': None,
-            'published_at': published_at,
+            'title': title.strip(),
+            'published_at': None,
             'body_text': None,
             'category': 'Press Release',
             'tags': [],
@@ -93,26 +107,27 @@ def _fetch_listing() -> list[dict]:
     return entries
 
 
-def _fetch_article_body(url: str) -> tuple[str, str] | None:
-    """Return (title, body_text) or None on failure."""
+def _fetch_article(url: str) -> tuple[datetime | None, str | None]:
+    """Fetch an article via Jina browser engine; return (published_at, body_text)."""
+    markdown = _fetch_rendered(url)
+    if not markdown:
+        return None, None
+    marker = markdown.find(_BODY_MARKER)
+    body = markdown[marker + len(_BODY_MARKER):] if marker != -1 else markdown
+    body = body.strip()
+    if not body:
+        return None, None
+    match = _DATE_RE.search(body)
+    published_at = _parse_date(match.group(0)) if match else None
+    return published_at, body
+
+
+def _parse_date(date_str: str | None) -> datetime | None:
+    if not date_str:
+        return None
     try:
-        resp = _session.get(url, timeout=30)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.content, 'html.parser')
-        h1 = soup.find('h1')
-        title = h1.get_text(strip=True) if h1 else None
-        # Date is in a div whose class starts with 'news-hero-banner_published'
-        # (CSS module hash suffix varies; match by prefix)
-        pub_div = soup.find('div', class_=re.compile(r'news-hero-banner_published'))
-        if pub_div:
-            pub_text = pub_div.get_text(strip=True).replace('Published:', '').strip()
-            # Override sitemap lastmod with the authoritative published date on the page
-        paragraphs = [p.get_text(strip=True) for p in soup.find_all('p') if p.get_text(strip=True)]
-        body_text = '\n'.join(paragraphs) or None
-        if not title and not body_text:
-            return None
-        return title, body_text
-    except Exception:
+        return datetime.strptime(date_str.strip(), '%B %d, %Y').replace(tzinfo=timezone.utc)
+    except ValueError:
         return None
 
 
