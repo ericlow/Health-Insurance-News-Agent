@@ -9,6 +9,7 @@ EXPECTED_KEYS = {
     "ucla", "ucsf", "sharp", "scripps", "providence", "hoag", "john_muir",
     "covered_ca",
     "healthcare_dive",
+    "calpers",
 }
 
 
