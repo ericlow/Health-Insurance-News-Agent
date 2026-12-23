@@ -32,20 +32,23 @@ def _standard_fetch(url: str) -> str | None:
         return None
 
 
-def jina_fetch(url: str, timeout: int = 30) -> str | None:
+def jina_fetch(url: str, timeout: int = 30, target_selector: str | None = None) -> str | None:
     """Fetch a URL through authenticated Jina Reader (default engine), returning its
     readable text (markdown), or None on error/non-OK.
 
     Uses Jina's own IPs + JINA_API_KEY, so it reaches hosts that 403 direct/datacenter
     requests (e.g. Akamai-fronted sites). The default engine is used deliberately — the
     browser engine is itself blocked by some of those CDNs.
+
+    target_selector: optional CSS selector passed as Jina's X-Target-Selector header, so
+    extraction is scoped to that element (useful when a page's readable content is the nav
+    or a sidebar list rather than the article body).
     """
+    headers = {"Authorization": f"Bearer {os.environ['JINA_API_KEY']}"}
+    if target_selector:
+        headers["X-Target-Selector"] = target_selector
     try:
-        resp = requests.get(
-            JINA_READER + url,
-            headers={"Authorization": f"Bearer {os.environ['JINA_API_KEY']}"},
-            timeout=timeout,
-        )
+        resp = requests.get(JINA_READER + url, headers=headers, timeout=timeout)
         return resp.text[:50000] if resp.ok else None
     except Exception:
         return None

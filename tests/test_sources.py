@@ -13,6 +13,7 @@ EXPECTED_KEYS = {
     "uhg",
     "pih_health",
     "scan",
+    "dmhc",
 }
 
 
