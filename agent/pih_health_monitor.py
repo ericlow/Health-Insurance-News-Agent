@@ -1,27 +1,43 @@
-import requests
-from bs4 import BeautifulSoup
+"""PIH Health newsroom monitor.
+
+PIH Health's newsroom (Geonetric CMS) sits behind an Akamai edge block that returns
+403 "Access Denied" to direct/datacenter requests — including from AWS Lambda, where
+the pipeline runs — on both www and non-www hosts. The browser-UA workaround the issue
+originally documented no longer gets through.
+
+So we fetch through the repo's authenticated Jina Reader (the same 403-fallback used by
+agent/analyst/tools/fetch_url.py). Jina fetches from its own IPs with JINA_API_KEY, which
+reaches the site from anywhere the key is set, and its default engine returns the real
+page as markdown. (Jina's browser engine hits the same Akamai 403 — default only.)
+
+Scope: PIH Health's own press releases, under the "## Press Releases" section of the
+newsroom page (canonical path /about-us/newsroom/<slug>). The separate "## In The News"
+section is third-party media coverage on external domains and is intentionally excluded,
+matching the other newsroom monitors (each watches an org's own press releases).
+
+- Dedup key: the article URL.
+- Publish date: the "Month DD, YYYY" text that follows each listing link.
+- Body: the article page fetched through Jina (markdown).
+"""
+import re
 from datetime import datetime, timezone
 
+from agent.analyst.tools.fetch_url import jina_fetch
 from db.connection import get_connection, release_connection
 
 SOURCE = 'pihhealth.org'
-# Non-www entry point bypasses Akamai CDN bot block on www.pihhealth.org
-# ponytail: browser UA required; shared http_utils UA gets 403 from Akamai
-LISTING_URL = 'https://pihhealth.org/newsroom/'
-_BASE_URL = 'https://www.pihhealth.org/about-us/newsroom/'
-_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Accept-Encoding': 'gzip, deflate, br',
-    'Cache-Control': 'max-age=0',
-    'Connection': 'keep-alive',
-    'Upgrade-Insecure-Requests': '1',
-    'Sec-Fetch-Dest': 'document',
-    'Sec-Fetch-Mode': 'navigate',
-    'Sec-Fetch-Site': 'none',
-    'Sec-Fetch-User': '?1',
-}
+LISTING_URL = 'https://www.pihhealth.org/about-us/newsroom/'
+
+# Markdown list item under "## Press Releases": "* [Title](url)Month DD, YYYY".
+_PRESS_RELEASE_PREFIX = '/about-us/newsroom/'
+_ITEM_RE = re.compile(
+    r'\[([^\]]+)\]\((https://www\.pihhealth\.org/about-us/newsroom/[^)#]+)\)'
+    r'\s*([A-Z][a-z]+ \d{1,2}, \d{4})'
+)
+# Jina prepends a "Title / URL Source: / Markdown Content:" preamble to article fetches.
+_BODY_MARKER = 'Markdown Content:'
+# Listing links that are navigation, not articles.
+_NON_ARTICLE_SLUGS = {'newsroom-archive'}
 
 
 def run_monitor() -> tuple[int, list[int]]:
@@ -52,76 +68,62 @@ def run_monitor() -> tuple[int, list[int]]:
 
 
 def _fetch_listing() -> list[dict]:
-    resp = requests.get(LISTING_URL, headers=_HEADERS, timeout=30, allow_redirects=True)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.content, 'html.parser')
+    """Fetch the newsroom page via Jina and parse the Press Releases section."""
+    markdown = jina_fetch(LISTING_URL)
+    if not markdown:
+        raise RuntimeError('Jina returned no content for the PIH newsroom listing')
+    section = _press_releases_section(markdown)
     seen = set()
     entries = []
-
-    # Press releases panel (#PanelSmartPanelRecentNews)
-    for li in soup.find_all('li', id=lambda x: x and 'SmartPanelRecentNews_ResultsRepeater' in x):
-        a = li.find('a', class_='Hdr')
-        date_span = li.find('span', class_='PublicationDate')
-        if not a:
+    for title, url, date_str in _ITEM_RE.findall(section):
+        url = url.rstrip('/') + '/'
+        if url.rstrip('/').rsplit('/', 1)[-1] in _NON_ARTICLE_SLUGS:
             continue
-        href = a['href']
-        url = _BASE_URL + href if not href.startswith('http') else href
         if url in seen:
             continue
         seen.add(url)
         entries.append({
             'url': url,
-            'title': a.get_text(strip=True),
-            'published_at': _parse_date(date_span.get_text(strip=True) if date_span else None),
+            'title': title.strip(),
+            'published_at': _parse_date(date_str),
             'body_text': None,
             'category': 'Press Release',
             'tags': [],
         })
-
-    # In-the-news panel (#PanelUserControlIntheMedia)
-    for li in soup.find_all('li', id=lambda x: x and 'PanelUserControlIntheMedia_ResultsRepeater' in x):
-        a = li.find('a')
-        if not a:
-            continue
-        href = a['href']
-        url = _BASE_URL + href if not href.startswith('http') else href
-        if url in seen:
-            continue
-        seen.add(url)
-        entries.append({
-            'url': url,
-            'title': a.get_text(strip=True),
-            'published_at': None,  # in-the-news listings don't show date on listing page
-            'body_text': None,
-            'category': 'In the News',
-            'tags': [],
-        })
-
     return entries
 
 
+def _press_releases_section(markdown: str) -> str:
+    """Isolate the '## Press Releases' section (up to the next '## ' heading).
+
+    Scopes parsing so the separate '## In The News' third-party links are never picked up.
+    """
+    marker = '## Press Releases'
+    start = markdown.find(marker)
+    if start == -1:
+        return ''
+    rest = markdown[start + len(marker):]
+    nxt = rest.find('\n## ')
+    return rest if nxt == -1 else rest[:nxt]
+
+
 def _fetch_article_body(url: str) -> str | None:
-    """Fetch body text via non-www URL to bypass Akamai block."""
-    try:
-        # Convert canonical www URL back to non-www entry point for CDN bypass
-        fetch_url = url.replace('https://www.pihhealth.org', 'https://pihhealth.org')
-        resp = requests.get(fetch_url, headers=_HEADERS, timeout=30, allow_redirects=True)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.content, 'html.parser')
-        paragraphs = soup.find_all('p')
-        text = '\n'.join(p.get_text(strip=True) for p in paragraphs if p.get_text(strip=True))
-        return text or None
-    except Exception:
+    """Fetch an article page via Jina and return its body text (markdown)."""
+    markdown = jina_fetch(url)
+    if not markdown:
         return None
+    marker = markdown.find(_BODY_MARKER)
+    body = markdown[marker + len(_BODY_MARKER):] if marker != -1 else markdown
+    body = body.strip()
+    return body or None
 
 
 def _parse_date(date_str: str | None) -> datetime | None:
     if not date_str:
         return None
     try:
-        from dateutil import parser as dateparser
-        return dateparser.parse(date_str).replace(tzinfo=timezone.utc)
-    except Exception:
+        return datetime.strptime(date_str, '%B %d, %Y').replace(tzinfo=timezone.utc)
+    except ValueError:
         return None
 
 
