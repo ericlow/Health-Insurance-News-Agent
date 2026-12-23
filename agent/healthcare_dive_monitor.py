@@ -1,7 +1,6 @@
 import feedparser
 from bs4 import BeautifulSoup
 from datetime import datetime, timezone
-from time import mktime
 
 from agent import http_utils
 from db.connection import get_connection, release_connection
@@ -62,11 +61,21 @@ def _fetch_feed() -> list[dict]:
 
 
 def _fetch_article_body(url: str) -> str | None:
-    """Fetch article body text from the Healthcare Dive article page."""
+    """Fetch article body text from the Healthcare Dive article page.
+
+    Scopes extraction to the article-body container. Grabbing every <p> on the page
+    also pulls newsletter sign-up CTAs and teaser paragraphs for *unrelated* articles
+    that live in the page's sidebar/footer, which would pollute the stored body text
+    (and mislead triage). Falls back to the <article> element if the primary container
+    class ever changes.
+    """
     try:
         resp = http_utils.get(url)
         soup = BeautifulSoup(resp.content, 'html.parser')
-        paragraphs = soup.find_all('p')
+        container = soup.select_one('div.article-body') or soup.find('article')
+        if container is None:
+            return None
+        paragraphs = container.find_all('p')
         text = '\n'.join(p.get_text(strip=True) for p in paragraphs if p.get_text(strip=True))
         return text or None
     except Exception:
@@ -74,8 +83,12 @@ def _fetch_article_body(url: str) -> str | None:
 
 
 def _parse_feed_date(entry) -> datetime | None:
-    if entry.get('published_parsed'):
-        return datetime.fromtimestamp(mktime(entry.published_parsed), tz=timezone.utc)
+    # feedparser's published_parsed is already in UTC. Build the datetime directly from
+    # its fields rather than via time.mktime(), which would misread it as LOCAL time and
+    # shift the result by the host's timezone offset (correct on a UTC host, wrong locally).
+    parsed = entry.get('published_parsed')
+    if parsed:
+        return datetime(*parsed[:6], tzinfo=timezone.utc)
     return None
 
 
