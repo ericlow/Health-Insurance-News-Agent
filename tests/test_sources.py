@@ -15,6 +15,7 @@ EXPECTED_KEYS = {
     "scan",
     "dmhc",
     "aetna",
+    "caloptima",
 }
 
 
