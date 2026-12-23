@@ -45,10 +45,27 @@ def run_monitor() -> tuple[int, list[int]]:
         release_connection(conn)
 
 
+_ATTEMPTS = 3
+
+
+def _get_html(url: str) -> str | None:
+    """curl_cffi GET, retried on non-200/error. Cloudflare intermittently 403s a
+    browser-impersonated request (transient rate-limit); a few retries ride it out."""
+    for _ in range(_ATTEMPTS):
+        try:
+            resp = cffi_requests.get(url, impersonate='chrome120', timeout=30)
+            if resp.status_code == 200:
+                return resp.text
+        except Exception:
+            pass
+    return None
+
+
 def _fetch_listing() -> list[dict]:
-    resp = cffi_requests.get(LISTING_URL, impersonate='chrome120', timeout=30)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, 'html.parser')
+    html = _get_html(LISTING_URL)
+    if html is None:
+        raise RuntimeError('City of Hope listing unreachable (Cloudflare block after retries)')
+    soup = BeautifulSoup(html, 'html.parser')
     seen = set()
     entries = []
     for card in soup.select('.card__content'):
@@ -81,9 +98,10 @@ def _fetch_listing() -> list[dict]:
 
 def _fetch_article_body(url: str) -> str | None:
     try:
-        resp = cffi_requests.get(url, impersonate='chrome120', timeout=30)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, 'html.parser')
+        html = _get_html(url)
+        if html is None:
+            return None
+        soup = BeautifulSoup(html, 'html.parser')
         main = soup.find('main')
         container = main or soup
         # Drop the blog-subscription widget — it injects a "Keep an eye on your inbox…"

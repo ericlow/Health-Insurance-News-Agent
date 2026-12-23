@@ -47,8 +47,9 @@ _ARTICLE_HTML = """
 
 
 class _Resp:
-    def __init__(self, text):
+    def __init__(self, text, status_code=200):
         self.text = text
+        self.status_code = status_code
 
     def raise_for_status(self):
         return None
@@ -109,6 +110,26 @@ def test_fetch_article_body_returns_none_on_error():
     from agent.city_of_hope_monitor import _fetch_article_body
     with patch('agent.city_of_hope_monitor.cffi_requests.get', side_effect=Exception('cloudflare')):
         assert _fetch_article_body(BASE_URL + '/x') is None
+
+
+def test_get_html_retries_past_transient_403():
+    # Cloudflare intermittently 403s a curl_cffi request; the retry rides it out.
+    from agent.city_of_hope_monitor import _get_html
+    with patch('agent.city_of_hope_monitor.cffi_requests.get',
+               side_effect=[_Resp('', 403), _Resp('', 403), _Resp('<html>ok</html>', 200)]) as m:
+        html = _get_html(BASE_URL + '/x')
+    assert html == '<html>ok</html>'
+    assert m.call_count == 3
+
+
+def test_fetch_listing_raises_when_blocked_after_retries():
+    from agent.city_of_hope_monitor import _fetch_listing
+    with patch('agent.city_of_hope_monitor.cffi_requests.get', return_value=_Resp('blocked', 403)):
+        try:
+            _fetch_listing()
+            assert False, 'expected RuntimeError'
+        except RuntimeError:
+            pass
 
 
 # =============================================================================
