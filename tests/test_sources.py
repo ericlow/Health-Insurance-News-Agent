@@ -7,6 +7,7 @@ from agent.discord import post_health_check
 EXPECTED_KEYS = {
     "beckers", "kff", "cigna", "sutter", "uc_davis", "ucsd", "uci",
     "ucla", "ucsf", "sharp", "scripps", "providence", "hoag", "john_muir",
+    "covered_ca",
 }
 
 
