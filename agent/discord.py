@@ -269,11 +269,15 @@ def post_health_check(
     articles: list[tuple[str, str, str]],
     web_url: str = '',
     feed_url: str = '',
+    link_groups: list[tuple[str, list[tuple[str, str]]]] | None = None,
 ) -> None:
     """Post a health check message to the health check Discord channel.
 
     articles: list of (title, url, verdict) tuples; pass [] for a zero-article run.
     web_url: user-facing news page; feed_url: RSS/API feed being scraped.
+    link_groups: optional list of (prefix, [(text, url), ...]) for sources that span
+        several pages/feeds (e.g. KFF's 7 states, each with a web + feed link). Renders
+        as "CA [web](…)/[feed](…), NV [web](…)/[feed](…), …" and replaces the web/feed pair.
     Never raises — a health check failure must not abort the pipeline.
     """
     webhook_url = os.environ.get('DISCORD_HEALTH_CHECK_WEBHOOK_URL')
@@ -285,7 +289,13 @@ def post_health_check(
     timestamp = now.strftime('%Y-%m-%d %I:%M %p %Z')
     count = len(articles)
     noun = 'article' if count == 1 else 'articles'
-    if web_url and feed_url:
+    if link_groups:
+        group_str = ', '.join(
+            f"{prefix} {'/'.join(f'[{text}]({url})' for text, url in sublinks)}"
+            for prefix, sublinks in link_groups
+        )
+        header = f'{label} ({group_str}) {count} new {noun} — {timestamp}'
+    elif web_url and feed_url:
         header = f'{label} ([web]({web_url}), [feed]({feed_url})) {count} new {noun} — {timestamp}'
     else:
         header = f'{label} {count} new {noun} — {timestamp}'
@@ -294,8 +304,14 @@ def post_health_check(
         emoji = _VERDICT_EMOJI.get(verdict, '❓')
         line = f'{emoji} [{title}]({url})'
         if len('\n'.join(lines + [line])) > _DISCORD_MAX_CHARS:
-            remaining = len(articles) - i
-            lines.append(f'… and {remaining} more')
+            # The "… and N more" marker must itself fit under the limit, so drop
+            # trailing article lines until header + kept lines + marker fits.
+            # (Appending it blindly can push content past _DISCORD_MAX_CHARS and
+            # get the whole message rejected with a Discord 400.)
+            marker = f'… and {len(articles) - i} more'
+            while len(lines) > 1 and len('\n'.join(lines + [marker])) > _DISCORD_MAX_CHARS:
+                lines.pop()
+            lines.append(marker)
             break
         lines.append(line)
     content = '\n'.join(lines)
