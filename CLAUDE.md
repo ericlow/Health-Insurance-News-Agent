@@ -6,6 +6,31 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **At the start of every session**, before doing anything else: check whether `docs/working-session.md` exists. If it does, read it in full and immediately tell Eric what outstanding work is listed under "Outstanding work — pick up here next session." Do not wait for Eric to ask. Do this proactively as the first thing you say.
 
+## Monitor Verification Standard
+
+When verifying that monitors are working, checking DB presence alone is not sufficient. A broken scraper can return 0 results, all of which are "in DB", and appear green. Real verification requires all three of the following:
+
+1. **Show scraper output** — the actual titles and full URLs the scraper found on the live site (minimum top 3 per source)
+2. **Show the listing URL** — the human-readable news directory page so Eric can manually cross-check
+3. **State the scraper's scope** — what the scraper is actually watching (e.g. "KFF California only", "Cigna RSS capped at 5 items")
+
+Additionally:
+- Flag any source returning fewer than 3 results as suspicious, regardless of DB status
+- For RSS sources, provide both the RSS feed URL and the human-readable webpage
+- DB presence confirms dedup is working — it does not confirm the scraper is seeing current content
+
+## Pipeline Change Verification Standard
+
+Unit tests alone are not sufficient to verify pipeline changes. After any change to scraping, triage, or analysis logic:
+
+1. **Run unit tests** — baseline; confirms internal logic
+2. **Deploy to Lambda** — merge to main triggers GitHub Actions deploy
+3. **Invoke Lambda via AWS CLI** — trigger a real run against live sources
+4. **Check CloudWatch logs** — confirm the changed code path executed
+5. **Check DB outputs** — verify `triage_results` / `articles` tables show expected behavior
+
+This applies especially to triage changes: confirm that articles are being triaged (not silently skipped) and that `triage_results` rows have the expected fields populated.
+
 ## Project Purpose
 
 This is a multi-agent system that monitors health insurance industry news for significant relationship changes between major insurance carriers and healthcare providers — acquisitions, mergers, partnerships, divestitures, and contract terminations. The intended user is an industry analyst who wants to be alerted to shifts that affect health plan networks.
@@ -22,6 +47,23 @@ Key signals to look for:
 - Soft RFP language from large purchasers (e.g., CalPERS signaling intent to switch carriers)
 - Layoffs of carrier account teams serving a specific client — a strong leading indicator of contract loss
 - Provider systems announcing their own network/insurance products (e.g., Sutter building its own plan backed by Anthem's network)
+
+## Watchlist
+
+The complete list of California facilities and their parent health systems is at `docs/CA_Facility_List.md`. Use this as the authoritative watchlist for provider-side monitoring (WARN Act, newsroom coverage gaps, network change detection). The `System` column has 37 unique parent organizations.
+
+## Target States
+
+The triage filter (`agent/triage.py`) is scoped to: **CA, NV, CO, MO, WI, NY, NJ**
+
+State priority tiers:
+- **Tier 1 (highest)** — CA, NV, CO, MO, WI
+- **Tier 2** — NY, NJ
+
+Three tiers of relevance:
+- **National** — ACA changes, federal→state funding shifts, MFA/single-payer — flagged even if states aren't named directly
+- **Tier 1 state-level** — relationship changes (network agreements, acquisitions, TPA switches, contract exits) involving CA, NV, CO, MO, or WI
+- **Tier 2 state-level** — same relationship changes, but involving NY or NJ
 
 ## Planned Architecture
 
@@ -75,9 +117,19 @@ Don't commit mid-spec or just to save in-progress work — a half-written spec i
 **End-of-session commit always** — whatever state the branch is in, commit before closing so the next session starts clean from a known point. The working-session.md serves as the "why" for any WIP commit.
 
 ### Branch and issue strategy:
-- All implementation work happens on a feature branch, never directly on `main`
-- Before branching: create a Linear issue in the **Agents** team, **Health Insurance News Agent** project, assigned to the relevant phase milestone
-- Use Linear's auto-generated branch name to link the branch to the issue automatically
+
+**Every new initiative or conversation follows this three-step ritual before any work begins.** Token usage is tracked per branch by an external tool — one conversation = one branch is what makes cost attribution accurate.
+
+1. **Create a Linear issue** — Agents team, Health Insurance News Agent project, assigned to the relevant milestone.
+2. **Create a worktree** using Linear's auto-generated branch name (`ericlow/AGE-NNN-short-description`):
+   ```bash
+   git worktree add .claude/worktrees/<branch-name> -b <branch-name> main
+   ```
+3. **Switch into the worktree** and do all work there — never on `main` or another branch.
+
+Do not start writing code, specs, or docs until all three steps are done.
+
+Additional rules:
 - One story = one branch; target branch lifetime ≤ 1 day
 - Merge via PR when work is complete and tests pass; `main` must always be in a working state
 
