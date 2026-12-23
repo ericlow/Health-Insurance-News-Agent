@@ -16,8 +16,8 @@ Title: Newsroom | PIH Health
 Markdown Content:
 ## In The News
 
-*   [PIH Health featured in the LA Times](https://www.latimes.com/some-coverage/)November 1, 2026
-*   [Local TV covers PIH](https://example.com/tv/)October 1, 2026
+*   [PIH Health featured by the LA Times](https://www.pihhealth.org/about-us/newsroom/in-the-news/pih-featured-la-times/)November 1, 2026
+*   [Local TV covers PIH](https://www.pihhealth.org/about-us/newsroom/in-the-news/local-tv-covers-pih/)October 1, 2026
 
 ## Press Releases
 
@@ -58,13 +58,28 @@ def test_fetch_listing_returns_only_press_releases():
     assert all(e['category'] == 'Press Release' for e in entries)
 
 
-def test_fetch_listing_excludes_in_the_news_external_links():
+def test_fetch_listing_excludes_in_the_news():
+    # In-the-news items live on-domain under /about-us/newsroom/in-the-news/ — excluded
+    # because they are third-party coverage, not PIH's own press releases.
     from agent.pih_health_monitor import _fetch_listing
     with patch('agent.pih_health_monitor.jina_fetch', return_value=_LISTING_MD):
         entries = _fetch_listing()
-    urls = ' '.join(e['url'] for e in entries)
-    assert 'latimes.com' not in urls
-    assert 'example.com' not in urls
+    assert all('/in-the-news/' not in e['url'] for e in entries)
+
+
+def test_fetch_listing_in_the_news_guard_survives_heading_drift():
+    # Defense-in-depth: even if an in-the-news item were pulled into the Press Releases
+    # section (e.g. Jina's markdown headings shift), the /in-the-news/ path guard drops it.
+    from agent.pih_health_monitor import _fetch_listing
+    md = (
+        "Markdown Content:\n## Press Releases\n"
+        "*   [Real release](https://www.pihhealth.org/about-us/newsroom/real-release/)December 1, 2026\n"
+        "*   [Coverage piece](https://www.pihhealth.org/about-us/newsroom/in-the-news/coverage/)November 1, 2026\n"
+    )
+    with patch('agent.pih_health_monitor.jina_fetch', return_value=md):
+        entries = _fetch_listing()
+    urls = [e['url'] for e in entries]
+    assert urls == ['https://www.pihhealth.org/about-us/newsroom/real-release/']
 
 
 def test_fetch_listing_excludes_newsroom_archive_nav():

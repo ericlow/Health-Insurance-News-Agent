@@ -12,8 +12,11 @@ page as markdown. (Jina's browser engine hits the same Akamai 403 — default on
 
 Scope: PIH Health's own press releases, under the "## Press Releases" section of the
 newsroom page (canonical path /about-us/newsroom/<slug>). The separate "## In The News"
-section is third-party media coverage on external domains and is intentionally excluded,
-matching the other newsroom monitors (each watches an org's own press releases).
+section is third-party media coverage and is intentionally excluded, matching the other
+newsroom monitors (each watches an org's own press releases). Note those in-the-news items
+are on PIH's own domain too — under /about-us/newsroom/in-the-news/<slug> — so a plain
+"is it on pihhealth.org" check does NOT separate them; the section slice below does, and
+`_EXCLUDE_PATH` guards it as defense-in-depth in case Jina's markdown headings ever shift.
 
 - Dedup key: the article URL.
 - Publish date: the "Month DD, YYYY" text that follows each listing link.
@@ -38,6 +41,10 @@ _ITEM_RE = re.compile(
 _BODY_MARKER = 'Markdown Content:'
 # Listing links that are navigation, not articles.
 _NON_ARTICLE_SLUGS = {'newsroom-archive'}
+# In-the-news items live on-domain under this path; exclude them even if a heading shift
+# ever pulled them into the Press Releases section slice (they are third-party coverage,
+# not PIH's own press releases).
+_EXCLUDE_PATH = '/about-us/newsroom/in-the-news/'
 
 
 def run_monitor() -> tuple[int, list[int]]:
@@ -77,6 +84,8 @@ def _fetch_listing() -> list[dict]:
     entries = []
     for title, url, date_str in _ITEM_RE.findall(section):
         url = url.rstrip('/') + '/'
+        if _EXCLUDE_PATH in url:
+            continue
         if url.rstrip('/').rsplit('/', 1)[-1] in _NON_ARTICLE_SLUGS:
             continue
         if url in seen:
