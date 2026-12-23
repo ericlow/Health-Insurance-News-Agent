@@ -1,27 +1,37 @@
+import re
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, timezone
 
 from db.connection import get_connection, release_connection
 
-FEED_URL = 'https://vitals.sutterhealth.org/wp-json/wp/v2/posts?categories=542&orderby=date&order=desc&per_page=10'
-_API_URL = FEED_URL + '&_fields=title,date,link,slug,content'
+BASE_URL = 'https://vitals.sutterhealth.org'
+LISTING_URL = BASE_URL + '/media-resources/press-releases'
+FEED_URL = LISTING_URL  # keep name for scheduler.py import compat
 HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; HealthInsuranceNewsAgent/1.0)'}
+_DATE_RE = re.compile(
+    r'(January|February|March|April|May|June|July|August|September|October|November|December)'
+    r'\s+\d{1,2},\s+\d{4}'
+)
 
 
 def run_monitor() -> tuple[int, list[int]]:
-    """Regular monitor run — fetches the Sutter Health press releases via WordPress REST API.
+    """Regular monitor run — fetches the Sutter Health press releases via HTML scraping.
 
     Returns (run_id, new_article_ids) so the orchestrator can pass them to triage.
     """
     conn = get_connection()
     run_id = _open_run(conn, datetime.now(timezone.utc))
     try:
-        entries = _fetch_feed()
+        entries = _fetch_listing()
         new_ids = []
         for entry in entries:
             if _already_seen(conn, entry['url']):
                 continue
+            body_text = _fetch_article_body(entry['url'])
+            if body_text is None:
+                continue
+            entry['body_text'] = body_text
             article_id = _insert_article(conn, entry, run_id)
             if article_id:
                 new_ids.append(article_id)
@@ -36,37 +46,68 @@ def run_monitor() -> tuple[int, list[int]]:
         release_connection(conn)
 
 
-def _fetch_feed() -> list[dict]:
-    resp = requests.get(_API_URL, headers=HEADERS, timeout=30)
+def _fetch_listing() -> list[dict]:
+    resp = requests.get(LISTING_URL, headers=HEADERS, timeout=30)
     resp.raise_for_status()
-    posts = resp.json()
+    soup = BeautifulSoup(resp.content, 'html.parser')
+    seen = set()
     entries = []
-    for post in posts:
+    prefix = '/media-resources/press-releases/'
+    for a in soup.find_all('a', href=True):
+        href = a['href']
+        if not href.startswith(prefix):
+            continue
+        title = a.get_text(strip=True)
+        if not title:
+            continue
+        url = BASE_URL + href
+        if url in seen:
+            continue
+        seen.add(url)
+        # Walk up to find sibling/parent date text
+        date_text = None
+        parent = a.parent
+        for _ in range(6):
+            if parent is None:
+                break
+            for p_el in parent.find_all('p'):
+                txt = p_el.get_text(strip=True)
+                if _DATE_RE.search(txt):
+                    date_text = txt
+                    break
+            if date_text:
+                break
+            parent = parent.parent
         entries.append({
-            'url': post['link'],
-            'title': _strip_html(post['title']['rendered']),
-            'published_at': _parse_date(post['date']),
-            'body_text': _strip_html(post['content']['rendered']),
+            'url': url,
+            'title': title,
+            'published_at': _parse_date(date_text),
         })
     return entries
 
 
-def _parse_date(date_str: str) -> datetime | None:
-    """Parse ISO 8601 date string from WordPress API."""
+def _fetch_article_body(url: str) -> str | None:
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=30)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.content, 'html.parser')
+        # ck-content is a stable CKEditor class, unlike the hashed CSS module classes
+        content = soup.find('div', class_='ck-content')
+        if not content:
+            return None
+        return content.get_text('\n', strip=True) or None
+    except Exception:
+        return None
+
+
+def _parse_date(date_str: str | None) -> datetime | None:
     if not date_str:
         return None
     try:
-        # WordPress returns local time without timezone; treat as UTC
-        dt = datetime.fromisoformat(date_str)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
-    except (ValueError, TypeError):
+        from dateutil import parser as dateparser
+        return dateparser.parse(date_str).replace(tzinfo=timezone.utc)
+    except Exception:
         return None
-
-
-def _strip_html(html: str) -> str:
-    return BeautifulSoup(html, 'html.parser').get_text(separator='\n', strip=True)
 
 
 def _already_seen(conn, url: str) -> bool:
@@ -79,7 +120,7 @@ def _open_run(conn, started_at: datetime) -> int:
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO scrape_runs (source, started_at, status) VALUES (%s, %s, 'running') RETURNING id",
-            (FEED_URL, started_at),
+            (LISTING_URL, started_at),
         )
         run_id = cur.fetchone()[0]
     conn.commit()
@@ -87,7 +128,6 @@ def _open_run(conn, started_at: datetime) -> int:
 
 
 def _insert_article(conn, entry: dict, run_id: int) -> int | None:
-    """Insert article and return its id, or None if it was a duplicate."""
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -97,7 +137,7 @@ def _insert_article(conn, entry: dict, run_id: int) -> int | None:
             RETURNING id
             """,
             (entry['url'], entry['title'], entry['published_at'], entry['body_text'],
-             FEED_URL, None, None,
+             LISTING_URL, None, None,
              datetime.now(timezone.utc), run_id),
         )
         row = cur.fetchone()

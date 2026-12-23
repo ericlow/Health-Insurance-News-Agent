@@ -32,13 +32,24 @@ def _standard_fetch(url: str) -> str | None:
         return None
 
 
-def _jina_fetch(url: str) -> str | None:
+def jina_fetch(url: str, timeout: int = 30) -> str | None:
+    """Fetch a URL through authenticated Jina Reader (default engine), returning its
+    readable text (markdown), or None on error/non-OK.
+
+    Uses Jina's own IPs + JINA_API_KEY, so it reaches hosts that 403 direct/datacenter
+    requests (e.g. Akamai-fronted sites). The default engine is used deliberately — the
+    browser engine is itself blocked by some of those CDNs.
+    """
     try:
         resp = requests.get(
             JINA_READER + url,
             headers={"Authorization": f"Bearer {os.environ['JINA_API_KEY']}"},
-            timeout=30,
+            timeout=timeout,
         )
         return resp.text[:50000] if resp.ok else None
     except Exception:
         return None
+
+
+def _jina_fetch(url: str) -> str | None:
+    return jina_fetch(url)
