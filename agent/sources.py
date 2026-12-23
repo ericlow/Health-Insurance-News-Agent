@@ -27,6 +27,7 @@ from agent.providence_monitor import run_monitor as providence_run_monitor, LIST
 from agent.hoag_monitor import run_monitor as hoag_run_monitor, LISTING_URL as HOAG_LISTING_URL
 from agent.john_muir_monitor import run_monitor as john_muir_run_monitor, LISTING_URL as JOHN_MUIR_LISTING_URL
 from agent.covered_ca_monitor import run_monitor as covered_ca_run_monitor, LISTING_URL as COVERED_CA_LISTING_URL
+from agent.healthcare_dive_monitor import run_monitor as healthcare_dive_run_monitor, FEED_URL as HEALTHCARE_DIVE_FEED_URL
 from config import BECKERS_PAYER_FEED_URL
 
 SOURCES = {
@@ -46,4 +47,5 @@ SOURCES = {
     "hoag":       {"label": "Hoag Health",      "run": hoag_run_monitor,        "health_check": {"web_url": "https://www.hoag.org/news/", "feed_url": HOAG_LISTING_URL}},
     "john_muir":  {"label": "John Muir Health", "run": john_muir_run_monitor,   "health_check": {"web_url": JOHN_MUIR_LISTING_URL, "feed_url": JOHN_MUIR_LISTING_URL}},
     "covered_ca": {"label": "Covered California", "run": covered_ca_run_monitor, "health_check": {"web_url": COVERED_CA_LISTING_URL, "feed_url": COVERED_CA_LISTING_URL}},
+    "healthcare_dive": {"label": "Healthcare Dive (Payers)", "run": healthcare_dive_run_monitor, "health_check": {"web_url": "https://www.healthcaredive.com/topic/payers/", "feed_url": HEALTHCARE_DIVE_FEED_URL}},
 }
