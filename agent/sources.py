@@ -35,6 +35,7 @@ from agent.scan_monitor import run_monitor as scan_run_monitor, LISTING_URL as S
 from agent.dmhc_monitor import run_monitor as dmhc_run_monitor, LISTING_URL as DMHC_LISTING_URL
 from agent.aetna_monitor import run_monitor as aetna_run_monitor, LISTING_URL as AETNA_LISTING_URL
 from agent.caloptima_monitor import run_monitor as caloptima_run_monitor, LISTING_URL as CALOPTIMA_LISTING_URL
+from agent.city_of_hope_monitor import run_monitor as city_of_hope_run_monitor, LISTING_URL as CITY_OF_HOPE_LISTING_URL
 from config import BECKERS_PAYER_FEED_URL
 
 SOURCES = {
@@ -62,4 +63,5 @@ SOURCES = {
     "dmhc":       {"label": "DMHC Newsroom",    "run": dmhc_run_monitor,        "health_check": {"web_url": DMHC_LISTING_URL, "feed_url": DMHC_LISTING_URL}},
     "aetna":      {"label": "Aetna (CVS Health)", "run": aetna_run_monitor,     "health_check": {"web_url": AETNA_LISTING_URL, "feed_url": AETNA_LISTING_URL}},
     "caloptima":  {"label": "CalOptima Health",  "run": caloptima_run_monitor,  "health_check": {"web_url": CALOPTIMA_LISTING_URL, "feed_url": CALOPTIMA_LISTING_URL}},
+    "city_of_hope": {"label": "City of Hope",    "run": city_of_hope_run_monitor, "health_check": {"web_url": CITY_OF_HOPE_LISTING_URL, "feed_url": CITY_OF_HOPE_LISTING_URL}},
 }
