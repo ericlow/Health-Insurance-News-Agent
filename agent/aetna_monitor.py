@@ -129,10 +129,16 @@ def _fetch_article_body(url: str) -> tuple[str | None, datetime | None, str | No
             except Exception:
                 pass
 
-        paragraphs = soup.find_all('p')
-        body_text = '\n'.join(p.get_text(strip=True) for p in paragraphs if p.get_text(strip=True))
+        # Scope to the Drupal article-body-copy paragraph block(s). Grabbing every <p> on
+        # the page also pulls the generic "Our purpose is simple" brand boilerplate, a
+        # newsletter sign-up, an FAQ accordion, and the footer copyright — all of which
+        # would pollute the stored body. An article may have several body-copy blocks.
+        paragraphs = []
+        for block in soup.select('div[class*="article-body-copy"]'):
+            paragraphs += [p.get_text(strip=True) for p in block.find_all('p') if p.get_text(strip=True)]
+        body_text = '\n'.join(paragraphs) or None
 
-        return title, published_at, body_text or None
+        return title, published_at, body_text
     except Exception:
         return None, None, None
 
