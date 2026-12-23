@@ -31,6 +31,7 @@ from agent.healthcare_dive_monitor import run_monitor as healthcare_dive_run_mon
 from agent.calpers_monitor import run_monitor as calpers_run_monitor, LISTING_URL as CALPERS_LISTING_URL
 from agent.uhg_monitor import run_monitor as uhg_run_monitor, LISTING_URL as UHG_LISTING_URL
 from agent.pih_health_monitor import run_monitor as pih_health_run_monitor, LISTING_URL as PIH_HEALTH_LISTING_URL
+from agent.scan_monitor import run_monitor as scan_run_monitor, LISTING_URL as SCAN_LISTING_URL
 from config import BECKERS_PAYER_FEED_URL
 
 SOURCES = {
@@ -54,4 +55,5 @@ SOURCES = {
     "calpers":    {"label": "CalPERS Newsroom", "run": calpers_run_monitor,     "health_check": {"web_url": CALPERS_LISTING_URL, "feed_url": CALPERS_LISTING_URL}},
     "uhg":        {"label": "UnitedHealth Group", "run": uhg_run_monitor,       "health_check": {"web_url": UHG_LISTING_URL, "feed_url": UHG_LISTING_URL}},
     "pih_health": {"label": "PIH Health",       "run": pih_health_run_monitor,  "health_check": {"web_url": PIH_HEALTH_LISTING_URL, "feed_url": PIH_HEALTH_LISTING_URL}},
+    "scan":       {"label": "SCAN Health Plan", "run": scan_run_monitor,        "health_check": {"web_url": SCAN_LISTING_URL, "feed_url": SCAN_LISTING_URL}},
 }
