@@ -1,6 +1,24 @@
-import json
-from bs4 import BeautifulSoup
+"""SCAN Health Plan newsroom monitor.
+
+SCAN's newsroom (Sitecore + Next.js) used to embed article data in a `__NEXT_DATA__`
+JSON blob. That is gone — the site moved to Next.js App Router (RSC streaming), so there
+is no `__NEXT_DATA__` and no clean Title/Date/Content JSON. But the press-releases listing
+page is server-rendered: it carries each article's link, title, and date in the HTML, and
+each article page carries its body in a single RichText component. So we scrape:
+
+- Listing (https://www.scanhealthplan.com/about-scan/press-releases): one <a> per press
+  release (/about-scan/press-releases/<slug>), with the title as link text and the date
+  ("Month DD, YYYY") in the surrounding card. The press-release-archive link is skipped.
+- Article page: body text from the div whose class contains "rich-text" (the Sitecore
+  RichText component; its module hash varies, the "rich-text" substring is stable). Scoped
+  there because the raw page's <p> tags also include nav/CTA/legal boilerplate.
+
+Dedup key: the article URL. Body is fetched only for new articles (after the dedup check).
+"""
+import re
 from datetime import datetime, timezone
+
+from bs4 import BeautifulSoup
 
 from agent import http_utils
 from db.connection import get_connection, release_connection
@@ -8,7 +26,13 @@ from db.connection import get_connection, release_connection
 SOURCE = 'scanhealthplan.com'
 LISTING_URL = 'https://www.scanhealthplan.com/about-scan/press-releases'
 BASE_URL = 'https://www.scanhealthplan.com'
+MAX_ENTRIES = 15
 
+_ARTICLE_PATH = '/about-scan/press-releases/'
+_DATE_RE = re.compile(
+    r'(January|February|March|April|May|June|July|August|September|October|November|December)'
+    r'\s+\d{1,2},\s+\d{4}'
+)
 
 
 def run_monitor() -> tuple[int, list[int]]:
@@ -20,7 +44,10 @@ def run_monitor() -> tuple[int, list[int]]:
         for entry in entries:
             if _already_seen(conn, entry['url']):
                 continue
-            # body_text already extracted from __NEXT_DATA__; no second fetch needed
+            body_text = _fetch_article_body(entry['url'])
+            if body_text is None:
+                continue
+            entry['body_text'] = body_text
             article_id = _insert_article(conn, entry, run_id)
             if article_id:
                 new_ids.append(article_id)
@@ -38,72 +65,70 @@ def run_monitor() -> tuple[int, list[int]]:
 def _fetch_listing() -> list[dict]:
     resp = http_utils.get(LISTING_URL)
     soup = BeautifulSoup(resp.content, 'html.parser')
-    next_data_tag = soup.find('script', id='__NEXT_DATA__')
-    if not next_data_tag:
-        raise RuntimeError('__NEXT_DATA__ not found on SCAN press releases page')
-    data = json.loads(next_data_tag.string)
-    items = _extract_items(data)
+    seen = set()
     entries = []
-    for item in items:
-        fields = item.get('fields', {})
-        title = fields.get('Title', {}).get('value', '').strip()
-        date_str = fields.get('Date', {}).get('value', '')
-        content_html = fields.get('Content', {}).get('value', '')
-        url_path = item.get('url', '')
-        if not title or not url_path:
+    for a in soup.find_all('a', href=True):
+        href = a['href']
+        if _ARTICLE_PATH not in href or 'archive' in href:
             continue
-        url = BASE_URL + url_path if url_path.startswith('/') else url_path
+        slug = href.split(_ARTICLE_PATH, 1)[1].strip('/')
+        if not slug:  # the listing page link itself
+            continue
+        url = BASE_URL + href if href.startswith('/') else href
+        if url in seen:
+            continue
+        title = a.get_text(strip=True)
+        if not title:
+            continue
+        seen.add(url)
         entries.append({
             'url': url,
             'title': title,
-            'published_at': _parse_date(date_str),
-            'body_text': _fetch_article_body(content_html),
+            'published_at': _card_date(a),
+            'body_text': None,
             'category': 'Press Release',
             'tags': [],
         })
+        if len(entries) >= MAX_ENTRIES:
+            break
     return entries
 
 
-def _extract_items(next_data: dict) -> list[dict]:
-    """Walk headless-main placeholders to find the press-release items list."""
+def _card_date(link) -> datetime | None:
+    """Find the 'Month DD, YYYY' date in the card around a listing link."""
+    node = link
+    for _ in range(3):
+        node = node.parent
+        if node is None:
+            break
+        match = _DATE_RE.search(node.get_text(' ', strip=True))
+        if match:
+            return _parse_date(match.group(0))
+    return None
+
+
+def _fetch_article_body(url: str) -> str | None:
+    """Return the article body from the page's RichText component (largest rich-text div)."""
     try:
-        placeholders = (
-            next_data['props']['pageProps']['layoutData']
-            ['sitecore']['route']['placeholders']
-        )
-    except KeyError:
-        return []
-    main = placeholders.get('headless-main', [])
-    for component in main:
-        if not isinstance(component, dict):
-            continue
-        items = component.get('fields', {}).get('items', [])
-        if (
-            isinstance(items, list)
-            and items
-            and isinstance(items[0], dict)
-            and 'press-release' in items[0].get('url', '')
-        ):
-            return items
-    return []
-
-
-def _fetch_article_body(content_html: str) -> str | None:
-    """Strip HTML tags from the Content field already in __NEXT_DATA__."""
-    if not content_html:
+        resp = http_utils.get(url)
+        soup = BeautifulSoup(resp.content, 'html.parser')
+        blocks = [d for d in soup.find_all('div')
+                  if any('rich-text' in c for c in (d.get('class') or []))]
+        if not blocks:
+            return None
+        best = max(blocks, key=lambda d: sum(len(p.get_text(strip=True)) for p in d.find_all('p')))
+        text = '\n'.join(p.get_text(strip=True) for p in best.find_all('p') if p.get_text(strip=True))
+        return text or None
+    except Exception:
         return None
-    soup = BeautifulSoup(content_html, 'html.parser')
-    paragraphs = soup.find_all('p')
-    text = '\n'.join(p.get_text(strip=True) for p in paragraphs if p.get_text(strip=True))
-    return text or BeautifulSoup(content_html, 'html.parser').get_text(separator='\n', strip=True) or None
 
 
-def _parse_date(date_str: str) -> datetime | None:
+def _parse_date(date_str: str | None) -> datetime | None:
     if not date_str:
         return None
     try:
-        return datetime.fromisoformat(date_str.replace('Z', '+00:00'))
-    except Exception:
+        return datetime.strptime(date_str.strip(), '%B %d, %Y').replace(tzinfo=timezone.utc)
+    except ValueError:
         return None
 
 
