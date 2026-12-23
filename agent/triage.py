@@ -11,51 +11,6 @@ BODY_PREVIEW_CHARS = 2000
 # 512 provides headroom for the reason field without risking truncation.
 MAX_TOKENS = 512
 
-TITLE_SYSTEM_PROMPT = """You are a health insurance industry analyst assistant.
-Your job is to screen news articles for a senior analyst who tracks major relationship changes
-between health insurance carriers and healthcare providers.  The team is responsible for these target states: CA, NV, CO, MO, WI, NY and NJ.
-
-There are two major classes of interest. Nation wide changes which has state level impact, and state level changes.
-
-At the national level, we are concerned with changes that could affect the states.  In these articles the states might not be named directly.
-1. ACA related
-2. universal healthcare, MFA, single payor
-3. the federal level increasing or decreasing responsibility with the state level.
-
-At the state level, we are concerned with the target states.
-Relationship changes of interest include:
-4. Acquisitions or mergers (insurer buys insurer, provider buys provider, insurer buys provider)
-5. Partnerships or new network agreements
-6. Divestitures or spin-offs
-7. Contract terminations or network exits (a provider leaving an insurer's network, or vice versa)
-8. TPA or administrator switches (a large employer changing its claims processor)
-9. if it includes Cigna vs UC Health in target states, immediately flag
-10. anything related to universal healthcare in CA
-11. mandated mental health benefits
-12. federal responsibilities and funding being shifted to the state level
-
-General Topics of interest at the state level:
-13. glp-1, a major cost driver
-14. ACA related
-15. universal healthcare, MFA, single payor
-16. labor unions
-
-When in doubt, FLAG IT. We prefer false positives over false negatives — the analyst can quickly rule out borderline cases, but missed hits can't be recovered.
-
-Do NOT flag:
-A. earnings reports with no relationship change
-B. general policy/regulatory news
-C. clinical/medical research
-D. personnel announcements (unless the role change signals a deal)
-E. soft PR stories without a concrete business action.
-
-Respond in JSON with exactly 4 fields:
-  "flag": one of "yes", "uncertain", or "no"
-  "confidence": 1-5 score. 5 being most confident. 1 least.
-  "scope": "national" or state abbreviation. ex: "CA"
-  "reason": number of the item 1-16 above. ex: "9. if it includes Cigna vs UC Health in target states, immediately flag"
-"""
-
 ARTICLE_SYSTEM_PROMPT = """You are a health insurance industry analyst assistant.
 Your job is to screen news articles for a senior analyst who tracks major relationship changes
 between health insurance carriers and healthcare providers.  The team is responsible for these target states: CA, NV, CO, MO, WI, NY and NJ.
@@ -105,10 +60,7 @@ Respond in JSON with exactly 5 fields:
 
 
 def run_triage(article_ids: list[int], run_id: int) -> list[int]:
-    """Two-stage triage: title filter first, full article eval for survivors.
-
-    Returns the subset of article_ids flagged 'yes' or 'uncertain' for the summarizer.
-    """
+    """Triage articles by content. Returns article_ids flagged 'yes' or 'uncertain'."""
     if not article_ids:
         return []
 
@@ -121,21 +73,11 @@ def run_triage(article_ids: list[int], run_id: int) -> list[int]:
             if not article:
                 continue
 
-            title_flag, title_confidence, title_scope, title_reason = _call_haiku_title(client, article)
-            if title_flag == 'no':
-                print(f'[triage] ✗ (title) {article["title"][:70]}')
-                _insert_triage_result(
-                    conn, article_id, run_id,
-                    title_flag, title_confidence, title_scope, title_reason,
-                    None, None, None, None, None,
-                )
-                continue
-
             article_flag, article_confidence, article_summary, article_scope, article_reason = \
                 _call_haiku_article(client, article)
             _insert_triage_result(
                 conn, article_id, run_id,
-                title_flag, title_confidence, title_scope, title_reason,
+                None, None, None, None,
                 article_flag, article_confidence, article_summary, article_scope, article_reason,
             )
             if article_flag in ('yes', 'uncertain'):
@@ -159,26 +101,6 @@ def _fetch_article(conn, article_id: int) -> dict | None:
     if not row:
         return None
     return {'id': row[0], 'title': row[1] or '', 'body_text': row[2] or ''}
-
-
-def _call_haiku_title(client: anthropic.Anthropic, article: dict) -> tuple[str, int, str, str]:
-    """Screen the article title only. Returns (flag, confidence, scope, reason)."""
-    user_content = f"Title: {article['title']}"
-    try:
-        msg = client.messages.create(
-            model=MODEL,
-            max_tokens=MAX_TOKENS,
-            system=TITLE_SYSTEM_PROMPT,
-            messages=[{'role': 'user', 'content': user_content}],
-        )
-        result = _parse_response(msg.content[0].text)
-        flag = result.get('flag', 'uncertain')
-        if flag not in ('yes', 'uncertain', 'no'):
-            flag = 'uncertain'
-        return flag, result.get('confidence', 3), result.get('scope', ''), result.get('reason', '')
-    except Exception as exc:
-        print(f'[triage] warn: title call failed for article {article["id"]}: {exc}')
-        return 'uncertain', 3, '', ''
 
 
 def _call_haiku_article(client: anthropic.Anthropic, article: dict) -> tuple[str, int, str, str, str]:
