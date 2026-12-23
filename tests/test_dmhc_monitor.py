@@ -125,6 +125,16 @@ def test_fetch_article_body_none_when_jina_empty():
         assert _fetch_article_body(f'{_PR}/x.aspx') is None
 
 
+def test_fetch_article_body_retries_transient_failure():
+    # A body-less row is inserted and never revisited (dedup), so a transient Jina failure
+    # would stick — the fetch retries and recovers when a later attempt succeeds.
+    from agent.dmhc_monitor import _fetch_article_body
+    with patch('agent.dmhc_monitor.jina_fetch', side_effect=[None, None, _ARTICLE_MD]) as m:
+        body = _fetch_article_body(f'{_PR}/January30,2026.aspx')
+    assert body is not None and '$15 million fine against Anthem Blue Cross' in body
+    assert m.call_count == 3
+
+
 # =============================================================================
 # _parse_date
 # =============================================================================

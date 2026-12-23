@@ -90,9 +90,21 @@ def _fetch_listing() -> list[dict]:
     return entries
 
 
+_BODY_FETCH_ATTEMPTS = 3
+
+
 def _fetch_article_body(url: str) -> str | None:
-    """Body from the article's #main-content via Jina; None if Jina returned the list."""
-    markdown = jina_fetch(url, target_selector=_BODY_SELECTOR)
+    """Body from the article's #main-content via Jina; None if Jina returned the list.
+
+    Retries a few times on a failed/empty fetch: we insert the row even when the body is
+    None, and dedup means a body-less row is never revisited — so a transient Jina hiccup
+    would otherwise stick permanently. (The list-leak case is deterministic, not retried.)
+    """
+    markdown = None
+    for _ in range(_BODY_FETCH_ATTEMPTS):
+        markdown = jina_fetch(url, target_selector=_BODY_SELECTOR)
+        if markdown:
+            break
     if not markdown:
         return None
     marker = markdown.find(_BODY_MARKER)
