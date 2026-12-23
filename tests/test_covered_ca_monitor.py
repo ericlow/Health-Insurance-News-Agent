@@ -106,6 +106,22 @@ def test_fetch_listing_handles_empty_result():
     assert entries == []
 
 
+def test_fetch_listing_skips_non_english_docs():
+    # Defense-in-depth with the GROQ language=="en" filter: a non-en doc that slips
+    # through server-side must still be dropped client-side.
+    from agent.covered_ca_monitor import _fetch_listing
+    payload = {'result': [
+        {'title': 'English', 'slug': 'en-one', 'language': 'en', 'body': [_block('x')]},
+        {'title': 'Español', 'slug': 'es-one', 'language': 'es', 'body': [_block('y')]},
+        {'title': 'No language field', 'slug': 'bare', 'body': [_block('z')]},
+    ]}
+    with patch('agent.covered_ca_monitor.http_utils.get', return_value=_Resp(payload)):
+        entries = _fetch_listing()
+    slugs = [e['url'].rsplit('/', 1)[-1] for e in entries]
+    assert 'es-one' not in slugs
+    assert slugs == ['en-one', 'bare']
+
+
 # =============================================================================
 # _published_date
 # =============================================================================

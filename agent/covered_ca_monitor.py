@@ -10,9 +10,11 @@ same datastore the site renders from. One request returns structured title/slug/
 the most recent releases, so there is no per-article page fetch and no HTML parsing.
 
 - Sanity project `gklaeeuu`, dataset `production`, document type `pressRelease`.
-- Canonical article URL = LISTING_URL + '/' + slug.current (slug already encodes the
-  date path for older releases, e.g. "2026/07/21/<slug>"; newer ones are bare slugs).
+- Canonical article URL = LISTING_URL + '/' + slug.current. Slugs come in two shapes:
+  a date-prefixed path ("2026/07/21/<slug>") and a bare slug with no date — both common
+  (roughly 40% of a recent page are bare), so the date fallback below is load-bearing.
 - Publish date: parsed from the slug's leading YYYY/MM/DD when present, else `_createdAt`.
+- Only English releases: filtered server-side (language=="en") and re-checked client-side.
 - Dedup key: the article URL.
 """
 import re
@@ -31,7 +33,7 @@ _SANITY_QUERY_URL = 'https://gklaeeuu.apicdn.sanity.io/v2022-03-07/data/query/pr
 _FETCH_LIMIT = 25
 _GROQ = (
     '*[_type=="pressRelease" && language=="en"] | order(_createdAt desc)[0...%d]'
-    '{title, "slug": slug.current, _createdAt, body}' % _FETCH_LIMIT
+    '{title, "slug": slug.current, _createdAt, body, language}' % _FETCH_LIMIT
 )
 
 _SLUG_DATE_RE = re.compile(r'^(\d{4})/(\d{2})/(\d{2})/')
@@ -74,6 +76,11 @@ def _fetch_listing() -> list[dict]:
     for doc in docs:
         slug = doc.get('slug')
         if not slug:
+            continue
+        # Belt-and-suspenders with the GROQ language=="en" filter: if Covered California
+        # ever adds non-English releases and the server filter changes, still skip them.
+        language = doc.get('language')
+        if language and language != 'en':
             continue
         entries.append({
             'url': f'{LISTING_URL}/{slug}',
