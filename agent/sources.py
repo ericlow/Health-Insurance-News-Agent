@@ -29,6 +29,7 @@ from agent.john_muir_monitor import run_monitor as john_muir_run_monitor, LISTIN
 from agent.covered_ca_monitor import run_monitor as covered_ca_run_monitor, LISTING_URL as COVERED_CA_LISTING_URL
 from agent.healthcare_dive_monitor import run_monitor as healthcare_dive_run_monitor, FEED_URL as HEALTHCARE_DIVE_FEED_URL
 from agent.calpers_monitor import run_monitor as calpers_run_monitor, LISTING_URL as CALPERS_LISTING_URL
+from agent.uhg_monitor import run_monitor as uhg_run_monitor, LISTING_URL as UHG_LISTING_URL
 from config import BECKERS_PAYER_FEED_URL
 
 SOURCES = {
@@ -50,4 +51,5 @@ SOURCES = {
     "covered_ca": {"label": "Covered California", "run": covered_ca_run_monitor, "health_check": {"web_url": COVERED_CA_LISTING_URL, "feed_url": COVERED_CA_LISTING_URL}},
     "healthcare_dive": {"label": "Healthcare Dive (Payers)", "run": healthcare_dive_run_monitor, "health_check": {"web_url": "https://www.healthcaredive.com/topic/payers/", "feed_url": HEALTHCARE_DIVE_FEED_URL}},
     "calpers":    {"label": "CalPERS Newsroom", "run": calpers_run_monitor,     "health_check": {"web_url": CALPERS_LISTING_URL, "feed_url": CALPERS_LISTING_URL}},
+    "uhg":        {"label": "UnitedHealth Group", "run": uhg_run_monitor,       "health_check": {"web_url": UHG_LISTING_URL, "feed_url": UHG_LISTING_URL}},
 }
