@@ -80,6 +80,21 @@ def test_fetch_listing_excludes_nav_links():
     assert all('/PressReleases/' in e['url'] for e in entries)
 
 
+def test_fetch_listing_strips_markdown_title_attribute_from_url():
+    # Some listing links carry a markdown title attr: [Title](url "the title"). The quoted
+    # part must not leak into the stored URL (it would 422 at Jina and mismatch QE's parse).
+    from agent.dmhc_monitor import _fetch_listing
+    md = (
+        'Markdown Content:\n'
+        f'**January 4, 2024** - [DMHC Fines Anthem $690,000]({_PR}/January4,2024.aspx "anuary4,2024 press relese")\n'
+    )
+    with patch('agent.dmhc_monitor.jina_fetch', return_value=md):
+        entries = _fetch_listing()
+    assert len(entries) == 1
+    assert entries[0]['url'] == f'{_PR}/January4,2024.aspx'
+    assert '"' not in entries[0]['url'] and ' ' not in entries[0]['url']
+
+
 def test_fetch_listing_raises_when_jina_empty():
     from agent.dmhc_monitor import _fetch_listing
     with patch('agent.dmhc_monitor.jina_fetch', return_value=None):

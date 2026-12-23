@@ -31,9 +31,11 @@ SOURCE = 'dmhc.ca.gov'
 LISTING_URL = 'https://www.dmhc.ca.gov/Resources/Newsroom/PressReleases.aspx'
 
 # Listing markdown item: "**Month DD, YYYY** - [Title](https://.../PressReleases/<x>.aspx)".
+# The URL is captured up to the first whitespace or ")" — some links carry a markdown title
+# attribute, [Title](url "the title"), whose quoted part must NOT end up in the URL.
 _ITEM_RE = re.compile(
     r'\*\*([A-Z][a-z]+ \d{1,2}, \d{4})\*\*\s*-\s*'
-    r'\[([^\]]+)\]\((https://www\.dmhc\.ca\.gov/Resources/Newsroom/PressReleases/[^)]+)\)'
+    r'\[([^\]]+)\]\((https://www\.dmhc\.ca\.gov/Resources/Newsroom/PressReleases/[^)\s]+)[^)]*\)'
 )
 _BODY_SELECTOR = '#main-content'
 _BODY_MARKER = 'Markdown Content:'
