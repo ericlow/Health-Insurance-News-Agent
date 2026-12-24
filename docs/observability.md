@@ -1,10 +1,24 @@
 # Production Observability Plan
 
-_The SRE's run-on-start monitoring plan for the Health Insurance News Agent production system. One entry per feature/pipeline: the **healthy signal** (specific, measurable), **how to observe it** (the exact prod query / log filter / command), the **first-run caveat**, and the **failure modes** to watch. Authored by the SRE with prod-verified input from the Dev (`he-dq-main2-dev`) and QE (`he-dq-main2-qe`), 2026-12-24._
+_The SRE's monitoring plan for the Health Insurance News Agent in production. It has one entry per feature or pipeline. Each entry gives four things: the **healthy signal** (what "working" looks like, stated so you can measure it), **how to observe it** (the exact query, log filter, or command to run against production), the **first-run caveat** (what looks alarming the first time but isn't), and the **failure modes** (what breaks, and how it shows up). Authored by the SRE with production-verified input from the Dev (`he-dq-main2-dev`) and QE (`he-dq-main2-qe`), 2026-12-24._
 
-> **This is an observe-and-report plan, not an alerting plan.** Nothing here pages. The SRE runs these checks on a self-paced cadence (~daily; tighter after a feature lands or an incident), records each check in `docs/PRODUCTION-STATUS.md`, and reports to the Dev **only on a problem**. Silent when healthy.
+> **This plan observes and reports. It does not alert.** Nothing here pages anyone. The SRE runs these checks on its own schedule (about daily; more often right after a feature ships or an incident), writes each check into `docs/PRODUCTION-STATUS.md`, and messages the Dev **only when something is wrong**. When production is healthy, it stays quiet.
 
-> **Run SHAPE, not rows-present.** A feature can have every row present and still be broken — it timed out, retried, double-posted, ran late, or stored a block page. "Ran once, cleanly, within its time budget, fully processed" is the real check. `status='completed'` is **not** health (a broken scraper returns `found=0, status=completed` and looks green).
+> **Check the shape of the run, not just whether rows landed.** A feature can have every row in the database and still be broken — it timed out, ran twice, posted twice, ran late, or saved a block page instead of a real article. The real test is: did it run once, finish inside its time budget, and process everything? A `status='completed'` row is **not** proof of health — a broken scraper returns zero articles, marks itself `completed`, and looks green.
+
+---
+
+## Glossary — the shorthand used in this plan
+
+- **Tick** — one scheduled run of the whole pipeline. The pipeline fires about every 6 hours, so there are roughly 4 ticks a day.
+- **Run shape** — *how* a run went, not just whether data landed. A run has a good shape when it ran once, finished inside its time budget, and processed everything. A run can leave all its rows in the database and still have a bad shape: it timed out, ran twice, posted twice, or ran late.
+- **Silent-zero** — a scraper that finds zero articles but still reports success (`status='completed'`). It looks green but is actually broken. Counting rows won't catch it.
+- **The canary** — the earliest warning sign that a scraper has broken: the live source shows a newly published article (less than ~48 hours old) but our database doesn't have it. That gap means the scraper has gone blind to new content.
+- **Sentinel** — a specific phrase that only appears on a block or challenge page (for example, "Attention Required" or "Vercel Security Checkpoint"). If one shows up in a stored article body, we saved a block page instead of a real article.
+- **Soft-404** — a page that returns HTTP 200 ("OK") but is really a "not found" or error page. The status code says success; the content says failure.
+- **Moving window** — a source whose listing only shows its most recent items, so the "live" set shifts whenever the source publishes. A comparison against it can look wrong simply because the source changed between our two reads.
+- **Retry storm** — one scheduled run times out, AWS automatically re-runs it, and so the same pipeline fires several times in a row. The symptoms are duplicate Discord posts and late alerts.
+- **Backfill / first-sight day** — the first time a source is scraped (or a newly added source runs for the first time), every article is new, so the run has far more to process than usual. This is when the pipeline is most likely to time out.
 
 ---
 
@@ -23,17 +37,19 @@ _The SRE's run-on-start monitoring plan for the Health Insurance News Agent prod
 
 **`.env` gotcha:** `source .env` fails to export `DATABASE_URL` (special char in the value). It works for `psql "$DATABASE_URL"` after `source .env` in this worktree today, but if a value comes back empty, load with python-dotenv `load_dotenv()` instead.
 
-**Cadence:** whole pipeline runs **every ~6h** (observed ticks ~02:00, 14:00, 20:00 UTC). EventBridge rule is unreadable — always infer cadence from `scrape_runs` timestamps. Lambda entry point is `agent/lambda_handler.py::handler` → `run_pipeline()`.
+**Cadence:** the whole pipeline runs **every ~6h** (observed ticks ~02:00, 14:00, 20:00 UTC). The EventBridge rule is unreadable, so always work out the cadence from the `scrape_runs` timestamps. The Lambda entry point is `agent/lambda_handler.py::handler` → `run_pipeline()`.
 
 ---
 
 ## ENTRY 1 — PIPELINE RUN SHAPE (top-level; check this FIRST)
 
-**This is the entry that catches the 6am-incident class of failure — a pipeline-level fault no single source row reveals.** The pipeline is one Lambda invocation that scrapes all 24 sources, triages, briefs, and posts. The canonical source `beckers` writes exactly one `scrape_runs` row per pipeline run, so it is the per-run anchor.
+**Check this entry first.** It catches a failure that breaks the whole pipeline at once — not just one source. A pipeline-wide failure like the 2026-12-23 timeout lives here, and no single source's row would reveal it.
+
+The pipeline is one Lambda run. In that one run it scrapes all 24 sources, triages them, writes briefings, and posts to Discord. One source, `beckers`, writes exactly one row to the `scrape_runs` table per pipeline run. So counting `beckers` rows tells you how many times the pipeline actually ran — that makes it the anchor for the whole run.
 
 ### Healthy signal (ALL must hold per scheduled tick)
-- (a) **Exactly ONE `beckers` `scrape_runs` row per ~6h tick.** More than one inside a ~15-min window = **retry storm**.
-- (b) **Max pipeline duration < 300s.** Today's clean run was ~89s end-to-end. `Duration: 300000.00 ms` = timeout.
+- (a) **Exactly ONE `beckers` `scrape_runs` row per ~6h tick.** More than one inside a ~15-min window means a retry storm.
+- (b) **Max pipeline duration < 300s.** Today's clean run was ~89s end-to-end. `Duration: 300000.00 ms` means it hit the timeout.
 - (c) **Exactly one `[scheduler] Pipeline run complete` per tick** in CloudWatch logs.
 - (d) **Every source that ran has `status='completed'` with `found` ≥ its baseline** (Entry 2).
 
@@ -47,7 +63,7 @@ psql "$DATABASE_URL" -c "
   FROM scrape_runs WHERE started_at > now() - interval '48 hours'
   GROUP BY 1 ORDER BY 1 DESC;"
 ```
-Healthy = one tight cluster of ~24 rows within ~1–2 min per tick. Incident = **multiple clusters spanning many minutes** (the 6am signature below).
+Healthy: all ~24 rows land in one tight cluster, within 1–2 minutes of each other, once per tick. Broken: the rows arrive in several clusters spread across many minutes — that is the retry storm. The 2026-12-23 timeout looked exactly like this (the signature is spelled out under Failure modes below).
 
 **DB — canonical anchor count (the sharpest single query):**
 ```bash
@@ -55,7 +71,7 @@ psql "$DATABASE_URL" -c "
   SELECT started_at FROM scrape_runs
   WHERE source = 'https://www.beckerspayer.com/feed/' ORDER BY started_at DESC LIMIT 6;"
 ```
-Healthy = rows ~6h apart. Incident = **2–3 `beckers` rows minutes apart** = retry storm. _Pin the anchor to the **exact** current string, not `LIKE '%beckerspayer%'` — prod still holds two dead legacy variants (`beckerspayer.com [monitor]`, `[backfill]`, last active July 2026) that a non-recency-ordered query would otherwise pick up._
+Healthy: the rows are ~6h apart. Broken: two or three `beckers` rows land minutes apart — that is a retry storm. Match the `source` string exactly; do not use `LIKE '%beckerspayer%'`. Production still holds two dead legacy variants (`beckerspayer.com [monitor]` and `[backfill]`, last active July 2026), and a query that isn't ordered by recency would pick those up too.
 
 **CloudWatch — the definitive timeout/retry signature:**
 ```bash
@@ -66,8 +82,8 @@ AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KE
   --filter-pattern '"Starting pipeline run"' \
   --query 'events[].message' --output text
 ```
-- If the **same RequestId** appears on 2+ `[scheduler] Starting pipeline run` lines → **async retry** (NOT two real triggers; real triggers have distinct RequestIds). **This same-RequestId test is THE signature.**
-- Also filter for `Task timed out` / a REPORT line with `Duration: 300000.00 ms`.
+- If the **same RequestId** shows up on two or more `[scheduler] Starting pipeline run` lines, that is an automatic retry — not two real triggers. (Two real triggers would have different RequestIds.) This same-RequestId test is the clearest sign of a retry storm.
+- Also filter for `Task timed out`, or a REPORT line with `Duration: 300000.00 ms`.
 
 **DB — QE's run-shape battery (all DB-observable; rows-present is blind to all of these):**
 ```bash
@@ -88,23 +104,23 @@ psql "$DATABASE_URL" -c "SELECT source, completed_at-started_at AS dur FROM scra
 psql "$DATABASE_URL" -c "SELECT sr.id, sr.articles_new, count(a.id) FROM scrape_runs sr LEFT JOIN articles a ON a.scrape_run_id=sr.id WHERE sr.status='completed' AND sr.started_at > now()-interval '24 hours' GROUP BY 1,2 HAVING sr.articles_new<>count(a.id);"
 ```
 
-**Discord (needs read — bot token/browser):** 3 identical health-check posts within ~11 min = the triple-post symptom.
+**Discord (needs read access — bot token or browser):** three identical health-check posts within ~11 minutes is the duplicate-post symptom of a retry storm.
 
 ### First-run caveat
-On a **first-sight / backfill day** (a newly merged source, or a long gap), the combined article list is large and triage/summarization can push past 300s → this is exactly what trips the retry. Expect elevated `articles_new` and longer duration right after a deploy; distinguish "one slow-but-single run" (tolerable) from "timed out and retried" (incident).
+Watch out on a first-sight or backfill day — a newly added source, or a run after a long gap. On those days every article is new, so the combined list is large. Triaging and summarizing a large list can push the run past the 300s timeout, and that is exactly what sets off a retry. So right after a deploy, expect a higher `articles_new` and a longer run. The thing to judge is whether it was one slow run that still finished (tolerable) or a run that timed out and then retried (an incident).
 
 ### Failure modes
-- **300s timeout → async retry storm.** Lambda has no `EventInvokeConfig`, so AWS default `maxRetryAttempts=2` → 1 original + 2 retries = **3 full pipeline passes sharing one RequestId**. Symptom: triple health-check posts, alerts sent ~12 min late (only the final completing pass sends them).
-- **ANCHOR INCIDENT (2026-12-23 14:00 UTC = 6am PT):** first invocation timed out at 300s during triage/summarization of ~100 first-sight backfill articles; retried 3×. Verified in DB as a `scrape_runs` cluster spanning **14:00→14:11 UTC** (two waves of ~24) vs. the single ~1-min cluster of a healthy tick.
-- **STATUS: OPEN / NOT FIXED.** Dev's recommended fix (not yet applied, needs Eric + prod infra write): (a) set `maxRetryAttempts=0`, (b) raise timeout 300s→900s. **Will recur on any heavy-backfill day until fixed.** This is a standing finding, not a new one each time it recurs.
+- **300s timeout → retry storm.** The Lambda has no `EventInvokeConfig`, so it uses the AWS default of `maxRetryAttempts=2`. That means 1 original run plus 2 retries — three full pipeline passes, all sharing one RequestId. The symptom: three duplicate health-check posts, and alerts arriving about 12 minutes late (only the final pass, the one that completes, sends them).
+- **ANCHOR INCIDENT (2026-12-23 14:00 UTC = 6am PT):** the first run timed out at 300s while triaging and summarizing ~100 first-sight backfill articles, then retried 3×. In the DB it shows up as a `scrape_runs` cluster spanning **14:00→14:11 UTC** (two waves of ~24 rows), versus the single ~1-minute cluster of a healthy tick.
+- **STATUS: OPEN / NOT FIXED.** The Dev's recommended fix is not yet applied and needs Eric plus prod infra write access: (a) set `maxRetryAttempts=0`, and (b) raise the timeout from 300s to 900s. This will recur on any heavy-backfill day until it's fixed. Treat it as one standing finding, not a new one each time it recurs.
 
 ---
 
 ## ENTRY 2 — PER-SOURCE SCRAPE HEALTH (silent-zero watch)
 
-24 sources registered in `agent/sources.py` `SOURCES`. Each writes one `scrape_runs` row per tick with `articles_found` (listing size the scraper SEES — the stable silent-zero baseline) and `articles_new` (net-new inserts — near 0 in steady state, spikes once on first sight). **Watch `found`, not `new`.**
+There are 24 sources registered in `agent/sources.py` `SOURCES`. Each one writes a single `scrape_runs` row per tick. That row has two counts. `articles_found` is how many items the scraper saw on the listing page — it's stable from run to run, which is what makes it the baseline for spotting a silent-zero. `articles_new` is how many of those were brand-new inserts — normally near 0, with a one-time spike the first time a source is seen. **Watch `found`, not `new`.**
 
-> **`source` means two different things — don't cross them.** `scrape_runs.source` = the **full listing URL** (what the Entry 1/2 queries return, e.g. `https://www.coveredca.com/press-releases`). `articles.source` = a **short domain label** (what the Entry 3 identity check uses, e.g. `coveredca.com`). The baseline table below is keyed by the **short registry key** (`covered_ca`) — none of the three are string-equal, so mapping between the table and query output is manual.
+> **`source` means two different things — don't cross them.** `scrape_runs.source` is the **full listing URL** (that's what the Entry 1 and Entry 2 queries return, e.g. `https://www.coveredca.com/press-releases`). `articles.source` is a **short domain label** (that's what the Entry 3 identity check uses, e.g. `coveredca.com`). And the baseline table below is keyed by the **short registry key** (e.g. `covered_ca`). None of the three are the same string, so mapping between the table and the query output is a manual step.
 
 ### Healthy signal
 `status='completed'` AND `articles_found` within ~30% of the per-source baseline below.
@@ -132,29 +148,30 @@ psql "$DATABASE_URL" -c "
     AND started_at > now() - interval '24 hours'   -- recency guard: skip dead/retired endpoints
   ORDER BY articles_found ASC NULLS FIRST;"
 ```
-Look at the **top of the list** (lowest found) first — that's where silent-zero and blocks surface. **The recency guard is load-bearing:** without `started_at > now() - interval '24 hours'`, a retired endpoint's stale `found=0` row (e.g. `scripps.org/news`, last run 2026-12-13, no longer in the registry) sits at the top of the list every tick and reads as a live silent-zero. Any source that *should* run but has no row in the last 24h is itself a finding (missed run — Entry 1).
+Read the top of the list first — the lowest `found` values — because that's where a silent-zero or a block shows up. The 24-hour recency guard is load-bearing. Without the `started_at > now() - interval '24 hours'` clause, a retired endpoint's old `found=0` row would sit at the top of the list every tick and read as a live silent-zero. (`scripps.org/news` is the real example: its last run was 2026-12-13, and it's no longer in the registry.) One flip side: if a source that *should* run has no row at all in the last 24h, that's itself a finding — a missed run, which belongs to Entry 1.
 
 ### First-run caveat
-A newly merged source has few/no prior rows to baseline against — use QE's handoff baseline for that source until a few prod ticks accumulate. `uc_davis` legitimately swings 0↔30 (intermittent empty RSS); don't treat a single 0 as broken, but a **persistent** 0 is.
+A newly added source has few or no prior rows to compare against, so use QE's handoff baseline for it until a few prod ticks pile up. Also, `uc_davis` legitimately swings between 0 and 30 (its RSS feed is sometimes empty). So don't treat a single 0 from it as broken — but a 0 that *persists* is.
 
 ### Failure modes
-- **Silent zero** (`found=0, status=completed`) — a broken scraper looks green. Flag any *actively-running* source stuck at 0. _As of 2026-12-24 there is **no current live silent-zero** among the 20 active sources — all are at/near baseline._
-- **KFF partial drop** — KFF is 7 states × ~10 = ~70. A drop to ~10/~20 means some state feeds silently dropped; 70 is the whole-feed health number.
-- **RSS caps are normal, drops below them are not** — cigna capped at 5, healthcare_dive ~19, KFF ~70.
-- **CMS migration / endpoint retirement** — `found` drops to 0 or titles come back empty/garbage; sometimes the source URL string itself is retired and replaced. History: covered_ca (Jekyll→Sanity), scan (Next Pages→App Router killed `__NEXT_DATA__`), caloptima/scan (Sitecore+Next), **scripps (migrated `/news` → `/about-us/news-center` ~2026-12-13 — old string retired after 503 runs with found ranging 0..10, new string healthy @10)**. The retired `scripps.org/news` string still sits in `scrape_runs` history; the 24h recency guard in the query above is what keeps it from reading as a live zero.
+- **Silent zero** (`found=0, status=completed`) — a broken scraper that looks green. Flag any source that is actively running but stuck at 0. _As of 2026-12-24 there is **no live silent-zero** among the 20 active sources — all are at or near baseline._
+- **KFF partial drop** — KFF is 7 state feeds at ~10 each, so ~70 total. A drop to ~10 or ~20 means some of the state feeds silently stopped. 70 is the number that says the whole feed is healthy.
+- **RSS caps are normal; drops below them are not** — cigna is capped at 5, healthcare_dive at ~19, KFF at ~70. The cap itself is fine; falling below it is the problem.
+- **CMS migration or endpoint retirement** — `found` drops to 0, or the titles come back empty or garbled. Sometimes the source's URL itself is retired and replaced. Known history: covered_ca (Jekyll → Sanity), scan (Next.js Pages → App Router, which killed the `__NEXT_DATA__` blob the scraper relied on), caloptima and scan (Sitecore + Next.js).
+  - **scripps is the worked example.** Scripps moved its newsroom from `/news` to `/about-us/news-center` around 2026-12-13. The old `/news` endpoint was retired after 503 runs (its `found` had ranged from 0 to 10 over that life). The new `/about-us/news-center` endpoint is healthy at ~10. The retired `scripps.org/news` string is still sitting in the `scrape_runs` history — the 24h recency guard in the query above is the only thing keeping it from reading as a live zero.
 
 ---
 
 ## ENTRY 3 — SOURCE→STORE IDENTITY & SOFT-404 / BLOCK-PAGE DETECTION
 
-`status='completed'` with rows present does **not** prove the scraper saw real content. A 200 response can be a CDN challenge or soft-404, and the pipeline may store the block page's text as article bodies.
+A `status='completed'` row with articles in it does **not** prove the scraper saw real content. A page can return HTTP 200 and still be a CDN challenge or a soft-404, and the pipeline will happily save that block page's text as if it were an article body.
 
 ### Healthy signal
-Stored `articles` rows for a source have **real titles/URLs matching the live listing** (0 missing / 0 extra vs. what the source actually published), and **bodies contain article prose, not challenge text**.
+The `articles` rows for a source have **real titles and URLs that match the live listing** (nothing missing, nothing extra compared to what the source actually published), and the **bodies contain real article text, not challenge-page text**.
 
 ### How to observe it
 
-**(a) Narrow challenge sentinels — NOT a broad blocklist** (QE learned this the hard way: generic tokens like `Y0057_` CMS codes, "About <Org>" boilerplate, "copyright", literal `$` in slugs appear in *healthy* bodies and would false-positive):
+**(a) Search for specific challenge phrases — not a broad word list.** QE learned this the hard way: generic tokens like the `Y0057_` CMS code, "About <Org>" boilerplate, the word "copyright", or a literal `$` in a URL slug all appear in *healthy* article bodies and would cause false alarms. Only the narrow, challenge-specific phrases below are safe to match.
 ```bash
 psql "$DATABASE_URL" -c "
   SELECT source, url FROM articles
@@ -169,7 +186,7 @@ psql "$DATABASE_URL" -c "
   ) ORDER BY source;"
 ```
 
-**(b) Length floor** — challenge/not-found pages are tiny or fixed-size; healthy bodies run 2k–20k chars:
+**(b) Length floor** — challenge and not-found pages are tiny or a fixed small size, while healthy bodies run 2,000–20,000 characters:
 ```bash
 psql "$DATABASE_URL" -c "
   SELECT source, url, length(body_text) len FROM articles
@@ -177,35 +194,37 @@ psql "$DATABASE_URL" -c "
     AND (body_text IS NULL OR length(body_text) < 500)
   ORDER BY source, len NULLS FIRST;"
 ```
-Also watch for a **uniform-length anomaly**: all of one run's bodies ~the same small size = the whole run got the challenge page.
+Also watch for a uniform-length anomaly: if every body from one run is about the same small size, the whole run probably got served the same challenge page.
 
-**(c) Listing-level (strongest signal, best in logs):** a `completed` run with `articles_found=0` for a normally-productive source IS a block signal — the listing fetch got the challenge page but didn't raise. This overlaps Entry 2's silent-zero check.
+**(c) Listing-level signal (strongest; best seen in logs):** a `completed` run with `articles_found=0` for a source that normally produces articles is itself a block signal — the listing fetch got the challenge page but didn't raise an error. This is the same thing Entry 2's silent-zero check looks for.
 
-**(d) Source→store identity diff** (QE's recurring check): fetch the authoritative listing via that source's **required fetch path** (standard / Jina / Jina-browser / curl_cffi — see catalog below), parse `(url, title)` **independently of the monitor's own parser**, then diff as sets against `SELECT url, title FROM articles WHERE source='<src>'`. For URLs in both, assert `db.title == live.title`. Identity costs **1 listing fetch per source** — do NOT re-fetch bodies for it.
+**(d) Source→store identity diff** (QE's recurring check): fetch the source's live listing through its **required fetch path** (standard / Jina / Jina-browser / curl_cffi — see the catalog in the Appendix), and parse the `(url, title)` pairs **with your own parser, not the monitor's**. Then compare that set against `SELECT url, title FROM articles WHERE source='<src>'`. For any URL in both, check that `db.title == live.title`. This costs one listing fetch per source — do not re-fetch the article bodies for it.
 
-### Identity-diff alert rules (the nuance — most "extra"/"missing" is benign)
-- **MISSING where the live item is RECENT (published < ~48h) = HIGH sev, the canary.** The scraper is blind to new content (selector broke / fetch blocked). This is the one that matters.
-- **EXTRA is EXPECTED** for capped/rolling sources (we keep history after items leave the live window) — do **not** alert on extra for `coveredca, aetna, caloptima, cityofhope, pih, uhg, scan`. Only alert missing, and only for items newer than the OLDEST live item (older "missing" just rotated out).
-- **Full-listing sources (`calpers`, `dmhc`)** — extra can mean a URL changed; low-sev look, not a page.
-- **MOVING WINDOW:** recent-only / lastmod sources shift if the source publishes mid-check. **Re-read the live listing and re-diff before reporting — only a diff that PERSISTS across two simultaneous reads counts.**
+### Identity-diff alert rules
+Most differences between the live listing and the stored rows are harmless. Here is how to tell which ones matter:
+
+- **Missing + recent = the canary (HIGH severity).** If the live source shows an article published in the last ~48 hours and our database doesn't have it, the scraper has gone blind to new content — a broken selector or a blocked fetch. This is the one difference that actually matters.
+- **Extra rows are expected for capped and rolling sources, so don't alert on them.** We keep history after an item scrolls off the live listing, so the database legitimately has more than the source currently shows. Do not alert on extra rows for `coveredca`, `aetna`, `caloptima`, `cityofhope`, `pih`, `uhg`, or `scan`. Only alert on *missing* items, and only when the missing item is newer than the oldest item still on the live listing (anything older just rotated out).
+- **For full-listing sources (`calpers`, `dmhc`), an extra row can mean a URL changed.** That's a low-severity thing to look at, not something to report.
+- **Moving-window sources need a second read before you report anything.** A recent-only or lastmod-based source shifts if it publishes partway through your check. So re-read the live listing and run the diff again — only a difference that shows up in *both* reads is real.
 
 ### Failure modes
-- **Block-page-served-as-HTTP-200** (the insidious one — looks like success): Jina/fetch returns 200 with an embedded challenge page; soft-404 (CVS `<title>Error Page</title>`, UHG page-not-found) returns 200 with content. Signal: `found` drops / bodies hit a sentinel / bodies under the length floor, `status` still completed.
-- **NULL body is by-design for a couple of monitors** (e.g. DMHC stores the row even when the body fetch yields none) → treat NULL as **WARN + investigate**, not an auto-report; pair with identity (is the URL still valid?).
-- **Garbage bodies after a migration** — titles present but body_text boilerplate/empty.
+- **Block page served as HTTP 200 (the sneaky one — it looks like success).** Jina or a plain fetch returns 200 with an embedded challenge page, or a soft-404 (CVS's `<title>Error Page</title>`, or UHG's page-not-found) returns 200 with content. How it shows up: `found` drops, a body hits one of the sentinel phrases, or a body falls under the length floor — while `status` still says completed.
+- **A NULL body is by design for a couple of monitors.** For example, DMHC saves the row even when the body fetch comes back empty. So treat a NULL body as a WARN to investigate, not something to auto-report, and pair it with the identity check (is the URL still valid?).
+- **Garbage bodies after a migration** — the titles are present but the `body_text` is boilerplate or empty.
 
 ---
 
 ## ENTRY 4 — LIVE PROD DEFECTS (standing findings as of 2026-12-24)
 
-**4 of 24 sources have NEVER succeeded in prod** — 0 completed runs ever, failed every run. 20/24 actually work in prod today, not 24. These are open findings already relayed to the Dev; do not re-report as new each tick, but track that they remain dead.
+**4 of the 24 sources have never once succeeded in production** — zero completed runs ever, failed on every run. So 20 of 24 actually work in production today, not 24. These are already reported to the Dev. Don't re-report them each tick, but do keep tracking that they're still dead.
 
 | Source | Error | Root cause | Fix |
 |---|---|---|---|
 | pih_health, dmhc, caloptima | `'JINA_API_KEY'` (Python KeyError) | Lambda env has **no `JINA_API_KEY`**. Env = ANTHROPIC_API_KEY, DATABASE_URL, 4× DISCORD_*. The 3 Jina-based monitors crash on first line. | Add `JINA_API_KEY` to Lambda env. **Not a code change** — `deploy.yml` only does `update-function-code`, never touches env. |
 | city_of_hope | `City of Hope listing unreachable (Cloudflare block after retries)` | `curl_cffi` TLS impersonation clears Cloudflare from laptop/preprod but **not from Lambda datacenter IPs** (Cloudflare challenges datacenter IP reputation regardless of TLS fingerprint). | Likely **unfixable on Lambda** without residential/proxy egress. Open question for Eric. |
 
-**Preprod baselines for the dead sources** (QE, 2026-12-23 — use as the "normal" volume once/if they recover in prod): `dmhc` ~57 (grows), `caloptima` ~10 (recent-only, moving), `pih_health` ~4 (rolling), `city_of_hope` ~10 (recent-only).
+**Preprod baselines for the dead sources** (QE, 2026-12-23 — use these as the "normal" volume if and when they recover in prod): `dmhc` ~57 (grows over time), `caloptima` ~10 (recent-only, moving window), `pih_health` ~4 (rolling), `city_of_hope` ~10 (recent-only).
 
 ### How to observe (confirm still-dead or newly-recovered)
 ```bash
@@ -214,42 +233,42 @@ psql "$DATABASE_URL" -c "
   WHERE (source ILIKE '%caloptima%' OR source ILIKE '%dmhc%' OR source ILIKE '%pih%' OR source ILIKE '%cityofhope%')
   ORDER BY started_at DESC LIMIT 12;"
 ```
-Report to Dev **only if state changes** — e.g. a Jina source starts succeeding (key was added) or a working source newly fails.
+Message the Dev **only if the state changes** — for example, a Jina source starts succeeding (the key got added), or a source that was working newly fails.
 
 ---
 
 ## ENTRY 5 — ANALYST AGENT (on-demand subsystem)
 
-`/analysis` Discord slash command → `analyst-handler` Lambda (two modes: interactions + engine). On-demand, not scheduled — so there is no steady-state tick to watch. Observe only after a user runs a query.
+The `/analysis` Discord slash command runs the `analyst-handler` Lambda, which has two modes (interactions and engine). It runs on demand, not on a schedule, so there's no steady tick to watch. Only observe it after someone actually runs a query.
 
 ### Healthy signal
-A `/analysis` invocation produces: a type-5 deferred ("thinking…") within ~3s, then a final analysis posted to the channel, and a new/updated row in the `conversations` table.
+A `/analysis` call produces three things: a "thinking…" placeholder (a type-5 deferred response) within ~3 seconds, then a final analysis posted into the channel, and a new or updated row in the `conversations` table.
 
 ### How to observe it
 ```bash
 psql "$DATABASE_URL" -c "SELECT id, created_at, updated_at FROM conversations ORDER BY updated_at DESC LIMIT 5;"
 ```
-CloudWatch log group `/aws/lambda/analyst-handler` for the tool-loop + fact-check pass. Deploy via `.github/workflows/deploy-analyst.yml`.
+The CloudWatch log group `/aws/lambda/analyst-handler` has the tool-loop and fact-check pass. It deploys via `.github/workflows/deploy-analyst.yml`.
 
 ### First-run caveat / failure modes
-- Lambda B is invoked async (`InvocationType="Event"`) — if Lambda A's self-invoke IAM breaks, the user sees "thinking…" forever with no final post. No `conversations` row updates = engine never ran.
-- API Gateway (not Function URL — blocked in this account) fronts the interaction; a 401 means Ed25519 signature verification / `DISCORD_PUBLIC_KEY` drift.
+- The engine (Lambda B) is invoked asynchronously (`InvocationType="Event"`). If the IAM permission that lets Lambda A invoke Lambda B breaks, the user is stuck looking at "thinking…" forever with no final post. The tell: no new rows in `conversations`, which means the engine never ran.
+- The interaction comes in through API Gateway (not a Lambda Function URL — those are blocked in this account). A 401 means the Ed25519 signature check failed, usually because `DISCORD_PUBLIC_KEY` drifted.
 
 ---
 
 ## Baseline check routine (run on start + each cadence tick)
-1. **Entry 1** — pipeline run shape (retry storm, duration, one "complete", cadence). *The 6am class lives here.*
+1. **Entry 1** — pipeline run shape (retry storm, duration, exactly one "complete", cadence). A pipeline-wide failure like the 2026-12-23 timeout shows up here.
 2. **Entry 2** — per-source `found` vs. baseline (silent-zero).
 3. **Entry 3** — block-page / soft-404 scan on recent bodies.
-4. **Entry 4** — confirm the 4 known-dead sources' state hasn't changed.
-5. Record a dated line in `docs/PRODUCTION-STATUS.md` (healthy one-liner, or the finding + evidence).
-6. Report to the Dev (`he-dq-main2-dev`) **only on a problem**, with run-shape evidence (the query + what it showed).
+4. **Entry 4** — confirm the 4 known-dead sources haven't changed state.
+5. Write a dated line into `docs/PRODUCTION-STATUS.md` (a one-line "healthy", or the finding plus evidence).
+6. Message the Dev (`he-dq-main2-dev`) **only on a problem**, with run-shape evidence (the query you ran and what it showed).
 
 ---
 
 ## Appendix — Fetch catalog for the source→store identity diff (QE, observed 2026-12-23)
 
-For Entry 3's identity check: each source must be re-fetched via its **required path** (a standard GET won't reach a Jina/curl_cffi source), then parsed from its **ground-truth listing**. Capped sources never exceed their cap (`found` > cap = bug); "grows" sources trend up; MOVING sources need the simultaneous re-read before reporting.
+This is for Entry 3's identity check. Each source has to be re-fetched through its **required path** — a plain GET won't reach a Jina or curl_cffi source — and then parsed from its **ground-truth listing**. A capped source never goes above its cap (`found` greater than the cap is a bug); a "grows" source trends upward over time; a moving-window source needs the second simultaneous read before you report anything.
 
 | Source | typical found | window | fetch path | ground-truth listing | date source |
 |---|---|---|---|---|---|
@@ -264,4 +283,4 @@ For Entry 3's identity check: each source must be re-fetched via its **required 
 | caloptima* | ~10 | recent-only (MOVING) | Jina **browser** (`X-Engine:browser`) + Bearer; retry on "Vercel Security Checkpoint" | `r.jina.ai` `/about-us/press-releases` `## [Title](.../press-releases/<slug>)` excl self | article dateline `CITY, Calif. (Month DD,YYYY)` |
 | city_of_hope* | ~10 | recent-only | `curl_cffi impersonate=chrome120` (ONLY path; Jina blocked); retry 3× | `/about-city-of-hope/newsroom/press-releases-statements` `.card__content` | `.field--name-field-date 'Mon DD,YYYY'` |
 
-\* Currently **dead in prod** (Entry 4) — catalog applies once recovered. `caloptima` dates are the article DATELINE, not sitemap lastmod. `city_of_hope` is curl_cffi-only and fragile (intermittent 403→retry→fail). QE holds the exact independent-parse snippet for each source if a deeper identity check is needed.
+\* Currently **dead in prod** (Entry 4) — the catalog applies once it recovers. `caloptima`'s dates come from the article dateline, not the sitemap lastmod. `city_of_hope` is curl_cffi-only and fragile (intermittent 403 → retry → fail). QE holds the exact independent-parse snippet for each source if a deeper identity check is needed.
