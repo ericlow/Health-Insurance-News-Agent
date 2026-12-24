@@ -77,8 +77,11 @@ psql "$DATABASE_URL" -c "SELECT source, count(*) FROM scrape_runs WHERE started_
 # To catch a source that silently stopped emitting ANY row (dropped from registry / crashed before the run-row insert),
 # diff the tick's source set against the known active roster instead:
 psql "$DATABASE_URL" -c "WITH tick AS (SELECT DISTINCT source FROM scrape_runs WHERE started_at > now()-interval '6 hours') SELECT count(*) AS sources_this_tick FROM tick;"  # expect = active roster size (20 working today; 24 incl the 4 dead that still write a failed row)
-# (ii) STUCK/HUNG run that never reached a terminal state — THIS is what the naive rows-present check missed
-psql "$DATABASE_URL" -c "SELECT * FROM scrape_runs WHERE status='running' AND started_at < now()-interval '5 minutes';"
+# (ii) STUCK/HUNG run that never reached a terminal state — THIS is what the naive rows-present check missed.
+# Bound BOTH ends: older than 5min (a healthy run finishes in seconds) AND within the last ~12h (current/prev tick).
+# The upper bound matters — prod holds ancient orphaned 'running' rows from 2026-08-27 (scripps.org/news, hoag,
+# ucihealth: processes that died mid-run back in August, never updated). Without it they false-flag every cycle.
+psql "$DATABASE_URL" -c "SELECT * FROM scrape_runs WHERE status='running' AND started_at < now()-interval '5 minutes' AND started_at > now()-interval '12 hours';"
 # (iii) DURATION BUDGET — a run that 'tripled its time' even if it eventually completed
 psql "$DATABASE_URL" -c "SELECT source, completed_at-started_at AS dur FROM scrape_runs WHERE status='completed' AND started_at > now()-interval '24 hours' ORDER BY dur DESC LIMIT 10;"
 # (iv) ROW<->RUN tie — articles_new must equal rows actually written with that scrape_run_id (partial-write/accounting bug)

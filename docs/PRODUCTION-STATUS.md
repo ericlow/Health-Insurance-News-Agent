@@ -20,3 +20,15 @@ _Dated trail of SRE production checks. One line per healthy check; a finding blo
 - Dev's recommended fix (NOT applied, needs Eric + prod infra write): `maxRetryAttempts=0` + timeout 300s→900s. Will recur on any heavy-backfill day until fixed.
 
 **Reported to Dev:** yes (both findings). **Next check:** ~24h (sooner if a deploy lands or a Jina key is added).
+
+---
+
+## 2026-12-24 04:38 UTC — Cycle 1 (loop live): HEALTHY
+
+- **Entry 1 (run-shape):** clean. Last 2 ticks (`02:01`, `20:01` UTC) each a single tight cluster of 24 rows; beckers anchor rows ~6h apart, sub-second; no stuck `running` within the last 12h; exactly-once check returned 0 double-fires. The `14:00–14:11` cluster remains the known 6am incident (not new).
+- **Entry 2 (silent-zero):** 20/24 `completed`, all at/near baseline (recency guard correctly excludes the retired `scripps.org/news`; live `scripps/about-us/news-center` @10). No live silent-zero.
+- **Entry 3 (block/soft-404):** 0 challenge-sentinel hits. Length floor: `sutter` has 2 bodies <500 chars (found=5, at baseline) — low-sev watch, not a finding (likely genuinely short releases).
+- **Entry 4 (known-open):** 4 dead sources unchanged — 3× `'JINA_API_KEY'`, city_of_hope Cloudflare. No state change.
+- **Doc fix:** added an upper time bound to the Entry 1 stuck-run query — prod holds 3 ancient orphaned `running` rows from 2026-08-27 (scripps.org/news, hoag, ucihealth; died mid-run in Aug) that otherwise false-flag every cycle. Harmless debris, not a live hang.
+
+**Reported to Dev:** no (healthy, no new problem). **Next check:** ~daily (~2026-12-25, tighter if a deploy lands or JINA_API_KEY is set).
