@@ -120,15 +120,16 @@ psql "$DATABASE_URL" -c "
   SELECT source, status, articles_found, articles_new, started_at
   FROM scrape_runs
   WHERE started_at = (SELECT max(started_at) FROM scrape_runs s2 WHERE s2.source = scrape_runs.source)
+    AND started_at > now() - interval '24 hours'   -- recency guard: skip dead/retired endpoints
   ORDER BY articles_found ASC NULLS FIRST;"
 ```
-Look at the **top of the list** (lowest found) first — that's where silent-zero and blocks surface.
+Look at the **top of the list** (lowest found) first — that's where silent-zero and blocks surface. **The recency guard is load-bearing:** without `started_at > now() - interval '24 hours'`, a retired endpoint's stale `found=0` row (e.g. `scripps.org/news`, last run 2026-12-13, no longer in the registry) sits at the top of the list every tick and reads as a live silent-zero. Any source that *should* run but has no row in the last 24h is itself a finding (missed run — Entry 1).
 
 ### First-run caveat
 A newly merged source has few/no prior rows to baseline against — use QE's handoff baseline for that source until a few prod ticks accumulate. `uc_davis` legitimately swings 0↔30 (intermittent empty RSS); don't treat a single 0 as broken, but a **persistent** 0 is.
 
 ### Failure modes
-- **Silent zero** (`found=0, status=completed`) — broken scraper looks green. **Known live example:** `https://www.scripps.org/news` → found=0 across 70 runs (likely a migrated/dead endpoint; Scripps' live source is `/about-us/news-center` @ 10). Flag any source stuck at 0.
+- **Silent zero** (`found=0, status=completed`) — a broken scraper looks green. Flag any *actively-running* source stuck at 0. **Illustration (RESOLVED — retired endpoint, do not flag):** `https://www.scripps.org/news` shows found=0, but it is a dead endpoint (last run 2026-12-13, no longer in the registry); the live Scripps source is `/about-us/news-center` @ 10, healthy. This is what a silent-zero *looks* like — but the 24h recency guard above correctly excludes it.
 - **KFF partial drop** — KFF is 7 states × ~10 = ~70. A drop to ~10/~20 means some state feeds silently dropped; 70 is the whole-feed health number.
 - **RSS caps are normal, drops below them are not** — cigna capped at 5, healthcare_dive ~19, KFF ~70.
 - **CMS migration** — `found` drops to 0 or titles come back empty/garbage. History: covered_ca (Jekyll→Sanity), scan (Next Pages→App Router killed `__NEXT_DATA__`), caloptima/scan (Sitecore+Next).

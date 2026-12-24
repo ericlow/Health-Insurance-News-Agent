@@ -8,7 +8,7 @@ _Dated trail of SRE production checks. One line per healthy check; a finding blo
 
 **Run shape (Entry 1):** HEALTHY. Latest tick `2026-12-24 02:00–02:01 UTC` = single tight cluster, 24 `scrape_runs` rows within ~57s, one wave. Prior ticks ~6h apart (02:01, 20:01 UTC). No retry storm, no stuck `running` rows. _Note: the 2026-12-23 14:00–14:11 UTC tick shows the 6am incident signature — two waves spanning 11 min (retry storm); see finding below._
 
-**Per-source (Entry 2):** 20/24 sources `completed`. One silent-zero: `https://www.scripps.org/news` → found=0 across 70 runs (likely dead/migrated endpoint; live Scripps source `/about-us/news-center` @ 10 is healthy). Flagged to Dev as low-sev.
+**Per-source (Entry 2):** 20/24 sources `completed`, found within baseline. `scripps.org/news` found=0 — **RESOLVED, not a finding:** retired endpoint (last run 2026-12-13, out of registry; live Scripps is `/about-us/news-center` @ 10, healthy — per Dev). Added a 24h recency guard to the Entry 2 query so dead endpoints don't read as live zeros.
 
 ### FINDING 1 — 4 of 24 sources dead in prod (reported to Dev + driver)
 - `pih_health`, `dmhc`, `caloptima` → `KeyError: 'JINA_API_KEY'` every run. Lambda env has no `JINA_API_KEY`. **Never succeeded in prod.** Evidence: `scrape_runs.status='failed'`, `error_message="'JINA_API_KEY'"`. Fix = add env var to Lambda (not a code change; `deploy.yml` only does `update-function-code`).
