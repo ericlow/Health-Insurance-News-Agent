@@ -53,9 +53,9 @@ Healthy = one tight cluster of ~24 rows within ~1–2 min per tick. Incident = *
 ```bash
 psql "$DATABASE_URL" -c "
   SELECT started_at FROM scrape_runs
-  WHERE source LIKE '%beckerspayer%' ORDER BY started_at DESC LIMIT 6;"
+  WHERE source = 'https://www.beckerspayer.com/feed/' ORDER BY started_at DESC LIMIT 6;"
 ```
-Healthy = rows ~6h apart. Incident = **2–3 `beckers` rows minutes apart** = retry storm.
+Healthy = rows ~6h apart. Incident = **2–3 `beckers` rows minutes apart** = retry storm. _Pin the anchor to the **exact** current string, not `LIKE '%beckerspayer%'` — prod still holds two dead legacy variants (`beckerspayer.com [monitor]`, `[backfill]`, last active July 2026) that a non-recency-ordered query would otherwise pick up._
 
 **CloudWatch — the definitive timeout/retry signature:**
 ```bash
@@ -71,8 +71,12 @@ AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KE
 
 **DB — QE's run-shape battery (all DB-observable; rows-present is blind to all of these):**
 ```bash
-# (i) EXACTLY ONCE per cycle — 0 rows = healthy; >1 = double/triple fire; count 0 = missed run
+# (i) EXACTLY ONCE per cycle — 0 rows returned = healthy; any row = a source that fired >1x (double/triple fire)
 psql "$DATABASE_URL" -c "SELECT source, count(*) FROM scrape_runs WHERE started_at > now()-interval '6 hours' GROUP BY source HAVING count(*)<>1;"
+# NOTE: this canNOT catch a MISSED run — a source that writes no row is simply absent from GROUP BY, never count=0.
+# To catch a source that silently stopped emitting ANY row (dropped from registry / crashed before the run-row insert),
+# diff the tick's source set against the known active roster instead:
+psql "$DATABASE_URL" -c "WITH tick AS (SELECT DISTINCT source FROM scrape_runs WHERE started_at > now()-interval '6 hours') SELECT count(*) AS sources_this_tick FROM tick;"  # expect = active roster size (20 working today; 24 incl the 4 dead that still write a failed row)
 # (ii) STUCK/HUNG run that never reached a terminal state — THIS is what the naive rows-present check missed
 psql "$DATABASE_URL" -c "SELECT * FROM scrape_runs WHERE status='running' AND started_at < now()-interval '5 minutes';"
 # (iii) DURATION BUDGET — a run that 'tripled its time' even if it eventually completed
@@ -96,6 +100,8 @@ On a **first-sight / backfill day** (a newly merged source, or a long gap), the 
 ## ENTRY 2 — PER-SOURCE SCRAPE HEALTH (silent-zero watch)
 
 24 sources registered in `agent/sources.py` `SOURCES`. Each writes one `scrape_runs` row per tick with `articles_found` (listing size the scraper SEES — the stable silent-zero baseline) and `articles_new` (net-new inserts — near 0 in steady state, spikes once on first sight). **Watch `found`, not `new`.**
+
+> **`source` means two different things — don't cross them.** `scrape_runs.source` = the **full listing URL** (what the Entry 1/2 queries return, e.g. `https://www.coveredca.com/press-releases`). `articles.source` = a **short domain label** (what the Entry 3 identity check uses, e.g. `coveredca.com`). The baseline table below is keyed by the **short registry key** (`covered_ca`) — none of the three are string-equal, so mapping between the table and query output is manual.
 
 ### Healthy signal
 `status='completed'` AND `articles_found` within ~30% of the per-source baseline below.
@@ -129,10 +135,10 @@ Look at the **top of the list** (lowest found) first — that's where silent-zer
 A newly merged source has few/no prior rows to baseline against — use QE's handoff baseline for that source until a few prod ticks accumulate. `uc_davis` legitimately swings 0↔30 (intermittent empty RSS); don't treat a single 0 as broken, but a **persistent** 0 is.
 
 ### Failure modes
-- **Silent zero** (`found=0, status=completed`) — a broken scraper looks green. Flag any *actively-running* source stuck at 0. **Illustration (RESOLVED — retired endpoint, do not flag):** `https://www.scripps.org/news` shows found=0, but it is a dead endpoint (last run 2026-12-13, no longer in the registry); the live Scripps source is `/about-us/news-center` @ 10, healthy. This is what a silent-zero *looks* like — but the 24h recency guard above correctly excludes it.
+- **Silent zero** (`found=0, status=completed`) — a broken scraper looks green. Flag any *actively-running* source stuck at 0. _As of 2026-12-24 there is **no current live silent-zero** among the 20 active sources — all are at/near baseline._
 - **KFF partial drop** — KFF is 7 states × ~10 = ~70. A drop to ~10/~20 means some state feeds silently dropped; 70 is the whole-feed health number.
 - **RSS caps are normal, drops below them are not** — cigna capped at 5, healthcare_dive ~19, KFF ~70.
-- **CMS migration** — `found` drops to 0 or titles come back empty/garbage. History: covered_ca (Jekyll→Sanity), scan (Next Pages→App Router killed `__NEXT_DATA__`), caloptima/scan (Sitecore+Next).
+- **CMS migration / endpoint retirement** — `found` drops to 0 or titles come back empty/garbage; sometimes the source URL string itself is retired and replaced. History: covered_ca (Jekyll→Sanity), scan (Next Pages→App Router killed `__NEXT_DATA__`), caloptima/scan (Sitecore+Next), **scripps (migrated `/news` → `/about-us/news-center` ~2026-12-13 — old string retired after 503 runs with found ranging 0..10, new string healthy @10)**. The retired `scripps.org/news` string still sits in `scrape_runs` history; the 24h recency guard in the query above is what keeps it from reading as a live zero.
 
 ---
 
