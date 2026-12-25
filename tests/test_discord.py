@@ -156,6 +156,18 @@ def test_tier_tag_none_when_blank():
     assert _tier_tag(None) is None
 
 
+def test_tier_tag_ignores_two_letter_substrings_in_words():
+    # Word-boundary regex (Reviewer, AGE-207): 2-letter substrings inside ordinary words
+    # must NOT tag — 'coverage' contains CO, 'statewide' contains WI, etc.
+    assert _tier_tag("coverage") is None
+    assert _tier_tag("company-wide") is None
+    assert _tier_tag("statewide") is None
+    # but a real standalone code still tags, lowercase or surrounded by words
+    assert _tier_tag("ca") == "Tier 1"
+    assert _tier_tag("CA network") == "Tier 1"
+    assert _tier_tag("NJ") == "Tier 2"
+
+
 def test_signal_tag_leading_number_maps():
     assert _signal_tag("8. TPA switch") == "TPA switch"
     assert _signal_tag("1. ACA related") == "ACA/Medicaid"

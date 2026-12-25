@@ -92,7 +92,10 @@ def _tier_tag(scope):
         return None
     if "national" in scope.lower():
         return "National"
-    tokens = set(re.findall(r"[A-Z]{2}", scope.upper()))
+    # Word-bounded: match only standalone 2-letter tokens, so a state code in a real
+    # scope ("CA", "ca", "CA network") tags, but 2-letter substrings inside ordinary
+    # words ("coverage"→CO, "statewide"→WI) do NOT produce a bogus tier chip.
+    tokens = set(re.findall(r"\b[A-Z]{2}\b", scope.upper()))
     if tokens & _TIER_1_STATES:
         return "Tier 1"
     if tokens & _TIER_2_STATES:
