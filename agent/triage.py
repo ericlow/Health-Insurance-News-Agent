@@ -10,6 +10,11 @@ BODY_PREVIEW_CHARS = 2000
 # Triage response is a small JSON object — well under 200 tokens in practice.
 # 512 provides headroom for the reason field without risking truncation.
 MAX_TOKENS = 512
+# Sentinel 'reason' marking a triage row whose model CALL failed, as opposed to a genuine
+# content 'no' (AGE-208). It is greppable in triage_results.article_reason so failures stay
+# separable and retriable — there is no auto-retry of untriaged articles (scrape dedupes by
+# URL before triage), so a failed call must still write a row rather than silently drop.
+TRIAGE_ERROR_REASON = 'triage_error'
 
 ARTICLE_SYSTEM_PROMPT = """You are a health insurance industry analyst assistant.
 Your job is to screen news articles for a senior analyst who tracks major relationship changes
@@ -76,13 +81,8 @@ def run_triage(article_ids: list[int], run_id: int) -> list[int]:
             if not article:
                 continue
 
-            result = _call_haiku_article(client, article)
-            if result is None:
-                # Call failed — write no row; the article stays untriaged for the orphan
-                # path to re-triage (AGE-208). Not buried as 'no'.
-                print(f'[triage] ~ [untriaged] call failed, left for re-triage: {article["title"][:70]}')
-                continue
-            article_flag, article_confidence, article_summary, article_scope, article_reason = result
+            article_flag, article_confidence, article_summary, article_scope, article_reason = \
+                _call_haiku_article(client, article)
             _insert_triage_result(
                 conn, article_id, run_id,
                 None, None, None, None,
@@ -111,15 +111,17 @@ def _fetch_article(conn, article_id: int) -> dict | None:
     return {'id': row[0], 'title': row[1] or '', 'body_text': row[2] or ''}
 
 
-def _call_haiku_article(client: anthropic.Anthropic, article: dict) -> tuple[str, int, str, str, str] | None:
-    """Evaluate the full article (2-way, AGE-208).
+def _call_haiku_article(client: anthropic.Anthropic, article: dict) -> tuple[str, int, str, str, str]:
+    """Evaluate the full article (2-way, AGE-208). Returns (flag, confidence, summary, scope,
+    reason) with flag in {'yes', 'no'}.
 
-    Returns (flag, confidence, summary, scope, reason) with flag in {'yes', 'no'}, or
-    None when the model CALL itself failed (no usable response). None means "leave the
-    article untriaged" — an infra blip is not a content judgment, so the orphan path can
-    re-triage it rather than burying a possibly-real hit as 'no'. A response we DID get
-    but whose flag is anything other than 'yes' (model 'uncertain', invalid value, or an
-    unparseable body) collapses to 'no' — a terminal content decision, not retried.
+    A failed model CALL (no usable response) is recorded as a terminal 'no' with
+    reason=TRIAGE_ERROR_REASON. The article still gets a row and posts to the -no channel
+    (visible), and the marker keeps the failure separable from a genuine content 'no'. We do
+    NOT leave it untriaged — there is no auto-retry of untriaged articles, so that would
+    silently drop a possibly-real hit forever (worse than the old 'uncertain'). A response we
+    DID get whose flag isn't 'yes' (model 'uncertain', invalid value, or an unparseable body)
+    is a plain content 'no' — no marker.
     """
     body_preview = article['body_text'][:BODY_PREVIEW_CHARS]
     user_content = f"Title: {article['title']}\n\nBody (first {BODY_PREVIEW_CHARS} chars):\n{body_preview}"
@@ -131,12 +133,12 @@ def _call_haiku_article(client: anthropic.Anthropic, article: dict) -> tuple[str
             messages=[{'role': 'user', 'content': user_content}],
         )
     except Exception as exc:
-        # Call failed — no usable response. Leave untriaged (return None) for the orphan path.
-        print(f'[triage] warn: article call FAILED (left untriaged) for article {article["id"]}: {exc}')
-        return None
+        # Call failed — record a terminal 'no' marked TRIAGE_ERROR_REASON (not untriaged).
+        print(f'[triage] warn: article call failed → no (triage_error) for article {article["id"]}: {exc}')
+        return 'no', 3, '', '', TRIAGE_ERROR_REASON
 
-    # We have a response. Any non-"yes" outcome — including a model "uncertain", an invalid
-    # flag value, or an unparseable body — is a terminal "no".
+    # We have a response. Any non-"yes" outcome — model "uncertain", an invalid flag value, or
+    # an unparseable body — is a terminal content "no" (no error marker).
     try:
         result = _parse_response(msg.content[0].text)
         flag = 'yes' if result.get('flag') == 'yes' else 'no'

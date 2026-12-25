@@ -39,11 +39,11 @@ def _truncate(text, limit):
         return text
     return text[:limit - 1] + "…"
 _HEALTH_CHECK_MAX_ATTEMPTS = 3
-_VERDICT_EMOJI = {'yes': '✅', 'uncertain': '❓', 'no': '❌'}
+_VERDICT_EMOJI = {'yes': '✅', 'no': '❌'}  # 2-way triage (AGE-208); unknown → '❓' default
 
 
 def _fetch_unsent_briefings(conn, verdict: str, run_id=None):
-    """Fetch unsent briefings filtered by triage verdict ('yes' or 'uncertain')."""
+    """Fetch unsent briefings for the given triage verdict (only 'yes' is briefed, AGE-208)."""
     cur = conn.cursor()
     base = """
         SELECT b.id, b.what_happened, b.who, b.impact, b.why_it_matters,
@@ -328,12 +328,9 @@ def fetch_verdicts_for_articles(article_ids: list[int]) -> list[tuple[str, str, 
         cur.close()
         result = []
         for (_aid, title, url, title_flag, article_flag) in rows:
-            if article_flag is not None:
-                verdict = article_flag
-            elif title_flag == 'no':
-                verdict = 'no'
-            else:
-                verdict = 'uncertain'
+            # 2-way triage (AGE-208): a recorded verdict is 'yes'/'no'; an article with no
+            # verdict yet (no triage row) is shown as 'no' for the health-check display.
+            verdict = article_flag if article_flag is not None else 'no'
             result.append((title or '', url or '', verdict))
         return result
     finally:
