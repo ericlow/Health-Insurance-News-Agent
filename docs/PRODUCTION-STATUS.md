@@ -65,3 +65,17 @@ This closes Entry 4 entirely. The 3 Jina sources recovered via the key; City of 
 Plan updated on `he/dq-main2-sre`: Entry 4 marked closed, City of Hope dropped from the Appendix catalog, and the "23 of 24 / 24 sources" counts corrected to 23. Handed to the Dev to land.
 
 **Still open (my watch list):** the retry-storm / 300s timeout (Finding 2, unfixed) and the 61 untriaged orphans (dmhc 57 + pih 4), both pending Eric.
+
+---
+
+## 2026-12-25 (later) — Retry storm is WON'T-FIX; orphans cleared
+
+Two updates from Eric, both verified against prod.
+
+**The retry storm is now an accepted risk, not a defect to chase.** Eric decided won't-fix: no change to `maxRetryAttempts` or the timeout. So heavy runs may still time out and retry, which can orphan articles. The orphan-check (Entry 1 query v) is now the standing mitigation: I run it every cycle, and when it finds orphans I report the count and sources to the Dev, who runs a triage backfill. I've dropped the timeout from my "needs a fix" list and reframed it in the plan as an accepted standing condition.
+
+**Both orphan batches are cleared.** Verified the orphan-check returns 0 rows. PIH's 4 and DMHC's 57 are all triaged now — DMHC came back 49 "no" and 8 "yes". The 8 DMHC "yes" flags are with Eric for a brief/post decision; nothing has been briefed or posted yet.
+
+**Watch list now:** run the orphan-check each cycle, plus the usual silent-zero and block-page checks. No open items pending Eric on the pipeline itself.
+
+**Plan updated** on `he/dq-main2-sre`: Entry 1 retry-storm reframed as won't-fix with the observe→report→backfill workflow; query (v) comment notes it's the mitigation signal and the first batch was cleared.

@@ -106,7 +106,9 @@ psql "$DATABASE_URL" -c "SELECT sr.id, sr.articles_new, count(a.id) FROM scrape_
 # triage_results row in the SAME run. A row in 'articles' with no triage_results (and older than ~15 min, so it
 # isn't just mid-run) means it was inserted but never processed. This is the harm a retry storm causes: pass 1
 # inserts, then times out before triage; pass 2 re-scrapes but dedups those articles out, so they never get triaged.
-# (On 2026-12-25 this left 61 orphans: dmhc 57 + pih 4. A re-scrape will NOT fix them — they need a triage backfill.)
+# The retry storm is WON'T-FIX (accepted risk, Eric 2026-12-25), so THIS QUERY is the standing mitigation signal:
+# run it every cycle, and when it returns rows, report the count + sources to the Dev for a triage backfill
+# (a re-scrape won't help — they dedup). First batch (61: dmhc 57 + pih 4, 2026-12-25) was backfilled and cleared.
 psql "$DATABASE_URL" -c "SELECT a.source, count(*) untriaged FROM articles a LEFT JOIN triage_results t ON t.article_id=a.id WHERE t.id IS NULL AND a.first_seen_at < now()-interval '15 minutes' AND a.first_seen_at > now()-interval '7 days' GROUP BY a.source ORDER BY untriaged DESC;"
 ```
 
@@ -118,7 +120,8 @@ Watch out on a first-sight or backfill day — a newly added source, or a run af
 ### Failure modes
 - **300s timeout → retry storm.** The Lambda has no `EventInvokeConfig`, so it uses the AWS default of `maxRetryAttempts=2`. That means 1 original run plus 2 retries — three full pipeline passes, all sharing one RequestId. The symptom: three duplicate health-check posts, and alerts arriving about 12 minutes late (only the final pass, the one that completes, sends them).
 - **ANCHOR INCIDENT (2026-12-23 14:00 UTC = 6am PT):** the first run timed out at 300s while triaging and summarizing ~100 first-sight backfill articles, then retried 3×. In the DB it shows up as a `scrape_runs` cluster spanning **14:00→14:11 UTC** (two waves of ~24 rows), versus the single ~1-minute cluster of a healthy tick.
-- **STATUS: OPEN / NOT FIXED.** The Dev's recommended fix is not yet applied and needs Eric plus prod infra write access: (a) set `maxRetryAttempts=0`, and (b) raise the timeout from 300s to 900s. This will recur on any heavy-backfill day until it's fixed. Treat it as one standing finding, not a new one each time it recurs.
+- **STATUS: WON'T-FIX / accepted risk (Eric, 2026-12-25).** There is no config change coming — `maxRetryAttempts` and the timeout stay as they are. So treat the retry storm as an **accepted standing condition**, not a defect to chase: a heavy run may time out and retry, and that can orphan articles (insert them in the pass that dies, then dedup them out of the retry so they never get triaged). Do **not** keep surfacing the timeout itself as needing a fix.
+  - **The mitigation is the orphan-check**, Entry 1 query (v). Run it every cycle. When it shows untriaged orphans, flag the count and sources to the Dev; the Dev runs a triage backfill (a re-scrape won't help — the orphans dedup). Workflow: SRE observes → reports → Dev backfills. The first batch (61 orphans on 2026-12-25) was cleared this way.
 
 ---
 
