@@ -288,8 +288,8 @@ This is for Entry 3's identity check. Each source has to be re-fetched through i
 | uhg | 10 | capped top10 | standard + UA | `/newsroom/news.html` `div.story-result` top10 | card `data-article-date` |
 | scan | ~11 | rolling | standard + UA | `/about-scan/press-releases` `<a>/press-releases/<slug>` excl archive/self | card `Month DD,YYYY` |
 | aetna→cvs | 10 | capped top10 by lastmod (MOVING) | standard + UA | `cvshealth.com/sitemap.xml` locs `/news/company-news\|community` sort lastmod | article `<meta publishDate>` |
-| pih_health* | ~4 | rolling | Jina default + Bearer | `r.jina.ai` `/about-us/newsroom` `## Press Releases` sec; **EXCLUDE** `/in-the-news/` | `Month DD,YYYY` |
-| dmhc* | ~57 | grows | Jina default + Bearer | `r.jina.ai` `/Resources/Newsroom/PressReleases.aspx`; URL up to first whitespace (title-attr!) | `**Month DD,YYYY**` |
+| pih_health | ~4 | rolling | Jina default + Bearer | `r.jina.ai` `/about-us/newsroom` `## Press Releases` sec; **EXCLUDE** `/in-the-news/` | `Month DD,YYYY` |
+| dmhc | ~57 | grows | Jina default + Bearer | `r.jina.ai` `/Resources/Newsroom/PressReleases.aspx`; URL up to first whitespace (title-attr!) | `**Month DD,YYYY**` |
 | caloptima | ~10 | recent-only (MOVING) | Jina **browser** (`X-Engine:browser`) + Bearer; retry on "Vercel Security Checkpoint" | `r.jina.ai` `/about-us/press-releases` `## [Title](.../press-releases/<slug>)` excl self | article dateline `CITY, Calif. (Month DD,YYYY)` |
 
 `caloptima`'s dates come from the article dateline, not the sitemap lastmod. (City of Hope was removed from the registry on 2026-12-25 — PR #84 — so it's dropped from this catalog.) QE holds the exact independent-parse snippet for each source if a deeper identity check is needed.
