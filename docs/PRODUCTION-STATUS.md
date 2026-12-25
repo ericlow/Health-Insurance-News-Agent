@@ -20,3 +20,48 @@ _Dated trail of SRE production checks. One line per healthy check; a finding blo
 - Dev's recommended fix (NOT applied, needs Eric + prod infra write): `maxRetryAttempts=0` + timeout 300s→900s. Will recur on any heavy-backfill day until fixed.
 
 **Reported to Dev:** yes (both findings). **Next check:** ~24h (sooner if a deploy lands or a Jina key is added).
+
+---
+
+## 2026-12-24 04:38 UTC — Cycle 1 (loop live): HEALTHY
+
+- **Entry 1 (run-shape):** clean. Last 2 ticks (`02:01`, `20:01` UTC) each a single tight cluster of 24 rows; beckers anchor rows ~6h apart, sub-second; no stuck `running` within the last 12h; exactly-once check returned 0 double-fires. The `14:00–14:11` cluster remains the known 6am incident (not new).
+- **Entry 2 (silent-zero):** 20/24 `completed`, all at/near baseline (recency guard correctly excludes the retired `scripps.org/news`; live `scripps/about-us/news-center` @10). No live silent-zero.
+- **Entry 3 (block/soft-404):** 0 challenge-sentinel hits. Length floor: `sutter` has 2 bodies <500 chars (found=5, at baseline) — low-sev watch, not a finding (likely genuinely short releases).
+- **Entry 4 (known-open):** 4 dead sources unchanged — 3× `'JINA_API_KEY'`, city_of_hope Cloudflare. No state change.
+- **Doc fix:** added an upper time bound to the Entry 1 stuck-run query — prod holds 3 ancient orphaned `running` rows from 2026-08-27 (scripps.org/news, hoag, ucihealth; died mid-run in Aug) that otherwise false-flag every cycle. Harmless debris, not a live hang.
+
+**Reported to Dev:** no (healthy, no new problem). **Next check:** ~daily (~2026-12-25, tighter if a deploy lands or JINA_API_KEY is set).
+
+---
+
+## 2026-12-25 04:37 UTC — State change: Jina key added; two findings move
+
+Eric added `JINA_API_KEY` to the Lambda env (now 7 vars). The Dev triggered one verify run at 04:25 UTC. I verified the result independently against prod. The short version: three dead sources came back, one is flaky, and fixing them made the timeout bite harder — with real harm this time.
+
+**Finding 1 (the 4 dead sources) — mostly resolved.**
+- `pih_health`: completed, found=4. Recovered.
+- `dmhc`: completed, found=57 (its first-ever backfill). Recovered.
+- `caloptima`: completed, found=10. Recovered.
+- `city_of_hope`: completed, found=10 — but only 2 of the 10 article bodies came back (the other 8 were empty). So the Cloudflare block from Lambda is **intermittent, not permanent**. Treat city_of_hope as **flaky**, not fixed: watch its run-to-run success and how many bodies fill. Expect it to fail some ticks.
+
+**Finding 2 (retry storm / 300s timeout) — now worse, and it caused real harm this run.**
+- The verify run reproduced the storm live: two pipeline passes, beckers at 04:25:09 and 04:31:19. Now that the Jina sources actually fetch, dmhc (172s) + caloptima (142s) blow the 300s budget, so pass 1 timed out and AWS retried it.
+- **Harm: 61 articles are inserted but were never triaged** — dmhc 57 + pih 4. Verified: those 61 rows exist in `articles` with no matching `triage_results` row. Pass 1 inserted them, then died before triage. Pass 2 only triaged its own new inserts (caloptima 10 + city_of_hope 2), because pih/dmhc were already in the table and got excluded from the combined id list. This is exactly the "inserted but not processed" case Entry 1 is built to catch.
+- One stuck `running` orphan too: caloptima's pass-1 row at 04:30:03, killed mid-run. The 12h-bounded stuck-run query surfaces it correctly until it ages out.
+
+**What this needs (Dev/Eric actions, not SRE):** set `maxRetryAttempts=0` and raise the timeout 300s→900s (now urgent), and run a triage backfill for the 61 orphans — a re-scrape won't fix them because they'll just dedup.
+
+**Reported to Dev:** the Dev found and reported both to Eric first; I corroborated with independent verification. **Plan updated:** Entry 4 source states, Finding 2 status, and a new orphan-check query in Entry 1 (see commit). **Next check:** tighter — watch the next tick for whether the retry-storm fix landed and whether city_of_hope fills bodies.
+
+---
+
+## 2026-12-25 (later) — City of Hope removed; Entry 4 now closed
+
+Eric pulled the City of Hope feature. PR #84 merged to main (`46cc185`), deploy green. The registry is back to 23 sources, the monitor and its test are deleted, and `curl_cffi` is dropped from requirements. The next prod tick won't scrape it.
+
+This closes Entry 4 entirely. The 3 Jina sources recovered via the key; City of Hope is resolved by removal (so its flaky-Cloudflare watch is dropped). Its old DB rows were left in place, but the 24h recency guard already keeps that retired string from reading as a live zero — same as `scripps.org/news`.
+
+Plan updated on `he/dq-main2-sre`: Entry 4 marked closed, City of Hope dropped from the Appendix catalog, and the "23 of 24 / 24 sources" counts corrected to 23. Handed to the Dev to land.
+
+**Still open (my watch list):** the retry-storm / 300s timeout (Finding 2, unfixed) and the 61 untriaged orphans (dmhc 57 + pih 4), both pending Eric.

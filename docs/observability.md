@@ -45,7 +45,7 @@ _The SRE's monitoring plan for the Health Insurance News Agent in production. It
 
 **Check this entry first.** It catches a failure that breaks the whole pipeline at once — not just one source. A pipeline-wide failure like the 2026-12-23 timeout lives here, and no single source's row would reveal it.
 
-The pipeline is one Lambda run. In that one run it scrapes all 24 sources, triages them, writes briefings, and posts to Discord. One source, `beckers`, writes exactly one row to the `scrape_runs` table per pipeline run. So counting `beckers` rows tells you how many times the pipeline actually ran — that makes it the anchor for the whole run.
+The pipeline is one Lambda run. In that one run it scrapes all 23 sources, triages them, writes briefings, and posts to Discord. One source, `beckers`, writes exactly one row to the `scrape_runs` table per pipeline run. So counting `beckers` rows tells you how many times the pipeline actually ran — that makes it the anchor for the whole run.
 
 ### Healthy signal (ALL must hold per scheduled tick)
 - (a) **Exactly ONE `beckers` `scrape_runs` row per ~6h tick.** More than one inside a ~15-min window means a retry storm.
@@ -92,7 +92,7 @@ psql "$DATABASE_URL" -c "SELECT source, count(*) FROM scrape_runs WHERE started_
 # NOTE: this canNOT catch a MISSED run — a source that writes no row is simply absent from GROUP BY, never count=0.
 # To catch a source that silently stopped emitting ANY row (dropped from registry / crashed before the run-row insert),
 # diff the tick's source set against the known active roster instead:
-psql "$DATABASE_URL" -c "WITH tick AS (SELECT DISTINCT source FROM scrape_runs WHERE started_at > now()-interval '6 hours') SELECT count(*) AS sources_this_tick FROM tick;"  # expect = active roster size (20 working today; 24 incl the 4 dead that still write a failed row)
+psql "$DATABASE_URL" -c "WITH tick AS (SELECT DISTINCT source FROM scrape_runs WHERE started_at > now()-interval '6 hours') SELECT count(*) AS sources_this_tick FROM tick;"  # expect 23 rows (the active roster); every source writes a row each tick even when it fails
 # (ii) STUCK/HUNG run that never reached a terminal state — THIS is what the naive rows-present check missed.
 # Bound BOTH ends: older than 5min (a healthy run finishes in seconds) AND within the last ~12h (current/prev tick).
 # The upper bound matters — prod holds ancient orphaned 'running' rows from 2026-08-27 (scripps.org/news, hoag,
@@ -102,6 +102,12 @@ psql "$DATABASE_URL" -c "SELECT * FROM scrape_runs WHERE status='running' AND st
 psql "$DATABASE_URL" -c "SELECT source, completed_at-started_at AS dur FROM scrape_runs WHERE status='completed' AND started_at > now()-interval '24 hours' ORDER BY dur DESC LIMIT 10;"
 # (iv) ROW<->RUN tie — articles_new must equal rows actually written with that scrape_run_id (partial-write/accounting bug)
 psql "$DATABASE_URL" -c "SELECT sr.id, sr.articles_new, count(a.id) FROM scrape_runs sr LEFT JOIN articles a ON a.scrape_run_id=sr.id WHERE sr.status='completed' AND sr.started_at > now()-interval '24 hours' GROUP BY 1,2 HAVING sr.articles_new<>count(a.id);"
+# (v) UNTRIAGED ORPHANS — an article inserted but never triaged. In a healthy run, every new article gets a
+# triage_results row in the SAME run. A row in 'articles' with no triage_results (and older than ~15 min, so it
+# isn't just mid-run) means it was inserted but never processed. This is the harm a retry storm causes: pass 1
+# inserts, then times out before triage; pass 2 re-scrapes but dedups those articles out, so they never get triaged.
+# (On 2026-12-25 this left 61 orphans: dmhc 57 + pih 4. A re-scrape will NOT fix them — they need a triage backfill.)
+psql "$DATABASE_URL" -c "SELECT a.source, count(*) untriaged FROM articles a LEFT JOIN triage_results t ON t.article_id=a.id WHERE t.id IS NULL AND a.first_seen_at < now()-interval '15 minutes' AND a.first_seen_at > now()-interval '7 days' GROUP BY a.source ORDER BY untriaged DESC;"
 ```
 
 **Discord (needs read access — bot token or browser):** three identical health-check posts within ~11 minutes is the duplicate-post symptom of a retry storm.
@@ -118,7 +124,7 @@ Watch out on a first-sight or backfill day — a newly added source, or a run af
 
 ## ENTRY 2 — PER-SOURCE SCRAPE HEALTH (silent-zero watch)
 
-There are 24 sources registered in `agent/sources.py` `SOURCES`. Each one writes a single `scrape_runs` row per tick. That row has two counts. `articles_found` is how many items the scraper saw on the listing page — it's stable from run to run, which is what makes it the baseline for spotting a silent-zero. `articles_new` is how many of those were brand-new inserts — normally near 0, with a one-time spike the first time a source is seen. **Watch `found`, not `new`.**
+There are 23 sources registered in `agent/sources.py` `SOURCES`. Each one writes a single `scrape_runs` row per tick. That row has two counts. `articles_found` is how many items the scraper saw on the listing page — it's stable from run to run, which is what makes it the baseline for spotting a silent-zero. `articles_new` is how many of those were brand-new inserts — normally near 0, with a one-time spike the first time a source is seen. **Watch `found`, not `new`.**
 
 > **`source` means two different things — don't cross them.** `scrape_runs.source` is the **full listing URL** (that's what the Entry 1 and Entry 2 queries return, e.g. `https://www.coveredca.com/press-releases`). `articles.source` is a **short domain label** (that's what the Entry 3 identity check uses, e.g. `coveredca.com`). And the baseline table below is keyed by the **short registry key** (e.g. `covered_ca`). None of the three are the same string, so mapping between the table and the query output is a manual step.
 
@@ -154,7 +160,7 @@ Read the top of the list first — the lowest `found` values — because that's 
 A newly added source has few or no prior rows to compare against, so use QE's handoff baseline for it until a few prod ticks pile up. Also, `uc_davis` legitimately swings between 0 and 30 (its RSS feed is sometimes empty). So don't treat a single 0 from it as broken — but a 0 that *persists* is.
 
 ### Failure modes
-- **Silent zero** (`found=0, status=completed`) — a broken scraper that looks green. Flag any source that is actively running but stuck at 0. _As of 2026-12-24 there is **no live silent-zero** among the 20 active sources — all are at or near baseline._
+- **Silent zero** (`found=0, status=completed`) — a broken scraper that looks green. Flag any source that is actively running but stuck at 0. _As of 2026-12-25 all 23 registered sources run and sit at or near baseline. No live silent-zero._
 - **KFF partial drop** — KFF is 7 state feeds at ~10 each, so ~70 total. A drop to ~10 or ~20 means some of the state feeds silently stopped. 70 is the number that says the whole feed is healthy.
 - **RSS caps are normal; drops below them are not** — cigna is capped at 5, healthcare_dive at ~19, KFF at ~70. The cap itself is fine; falling below it is the problem.
 - **CMS migration or endpoint retirement** — `found` drops to 0, or the titles come back empty or garbled. Sometimes the source's URL itself is retired and replaced. Known history: covered_ca (Jekyll → Sanity), scan (Next.js Pages → App Router, which killed the `__NEXT_DATA__` blob the scraper relied on), caloptima and scan (Sitecore + Next.js).
@@ -204,7 +210,7 @@ Also watch for a uniform-length anomaly: if every body from one run is about the
 Most differences between the live listing and the stored rows are harmless. Here is how to tell which ones matter:
 
 - **Missing + recent = the canary (HIGH severity).** If the live source shows an article published in the last ~48 hours and our database doesn't have it, the scraper has gone blind to new content — a broken selector or a blocked fetch. This is the one difference that actually matters.
-- **Extra rows are expected for capped and rolling sources, so don't alert on them.** We keep history after an item scrolls off the live listing, so the database legitimately has more than the source currently shows. Do not alert on extra rows for `coveredca`, `aetna`, `caloptima`, `cityofhope`, `pih`, `uhg`, or `scan`. Only alert on *missing* items, and only when the missing item is newer than the oldest item still on the live listing (anything older just rotated out).
+- **Extra rows are expected for capped and rolling sources, so don't alert on them.** We keep history after an item scrolls off the live listing, so the database legitimately has more than the source currently shows. Do not alert on extra rows for `coveredca`, `aetna`, `caloptima`, `pih`, `uhg`, or `scan`. Only alert on *missing* items, and only when the missing item is newer than the oldest item still on the live listing (anything older just rotated out).
 - **For full-listing sources (`calpers`, `dmhc`), an extra row can mean a URL changed.** That's a low-severity thing to look at, not something to report.
 - **Moving-window sources need a second read before you report anything.** A recent-only or lastmod-based source shifts if it publishes partway through your check. So re-read the live listing and run the diff again — only a difference that shows up in *both* reads is real.
 
@@ -215,25 +221,29 @@ Most differences between the live listing and the stored rows are harmless. Here
 
 ---
 
-## ENTRY 4 — LIVE PROD DEFECTS (standing findings as of 2026-12-24)
+## ENTRY 4 — SOURCE DEFECTS (CLOSED as of 2026-12-25)
 
-**4 of the 24 sources have never once succeeded in production** — zero completed runs ever, failed on every run. So 20 of 24 actually work in production today, not 24. These are already reported to the Dev. Don't re-report them each tick, but do keep tracking that they're still dead.
+Both source defects that were open on 2026-12-24 are now closed. Nothing here needs active watching; it's kept for the record and in case a Jina source regresses.
 
-| Source | Error | Root cause | Fix |
+**The 3 Jina sources recovered.** Eric added `JINA_API_KEY` to the Lambda env on 2026-12-25 (now 7 vars). On the next run `pih_health` (found=4), `dmhc` (found=57), and `caloptima` (found=10) all completed. The missing key was the whole problem — a config change, not a code change (`deploy.yml` only updates function code, never env vars).
+
+**City of Hope was removed from the codebase.** Eric pulled the feature (PR #84, merged `46cc185`, deploy green). The monitor and its test are deleted, the registry is back to 23 sources, and `curl_cffi` was dropped from requirements. So city_of_hope's Cloudflare problem is moot — the next tick won't scrape it. Its old `articles` and `scrape_runs` rows were left in the DB (not purged), but the 24h recency guard in Entry 2 already keeps that retired string from reading as a live zero, exactly like `scripps.org/news`.
+
+| Source | Error (historical) | Root cause | Resolution |
 |---|---|---|---|
-| pih_health, dmhc, caloptima | `'JINA_API_KEY'` (Python KeyError) | Lambda env has **no `JINA_API_KEY`**. Env = ANTHROPIC_API_KEY, DATABASE_URL, 4× DISCORD_*. The 3 Jina-based monitors crash on first line. | Add `JINA_API_KEY` to Lambda env. **Not a code change** — `deploy.yml` only does `update-function-code`, never touches env. |
-| city_of_hope | `City of Hope listing unreachable (Cloudflare block after retries)` | `curl_cffi` TLS impersonation clears Cloudflare from laptop/preprod but **not from Lambda datacenter IPs** (Cloudflare challenges datacenter IP reputation regardless of TLS fingerprint). | Likely **unfixable on Lambda** without residential/proxy egress. Open question for Eric. |
+| pih_health, dmhc, caloptima | `'JINA_API_KEY'` (Python KeyError) | Lambda env had **no `JINA_API_KEY`**. The 3 Jina-based monitors crashed on the first line. | **Resolved 2026-12-25** — key added to Lambda env (a config change, not a code change; `deploy.yml` only does `update-function-code`). |
+| city_of_hope | `City of Hope listing unreachable (Cloudflare block after retries)` | `curl_cffi` cleared Cloudflare from laptop/preprod but not reliably from Lambda datacenter IPs. Even when it completed, bodies came back partly empty (2 of 10 on 2026-12-25). | **Resolved by removal 2026-12-25** — feature pulled (PR #84). No longer in the registry. |
 
-**Preprod baselines for the dead sources** (QE, 2026-12-23 — use these as the "normal" volume if and when they recover in prod): `dmhc` ~57 (grows over time), `caloptima` ~10 (recent-only, moving window), `pih_health` ~4 (rolling), `city_of_hope` ~10 (recent-only).
+**Baselines for the recovered Jina sources** (now confirmed in prod): `dmhc` ~57 (grows over time), `caloptima` ~10 (recent-only, moving window), `pih_health` ~4 (rolling).
 
-### How to observe (confirm still-dead or newly-recovered)
+### How to observe (confirm the Jina sources haven't regressed)
 ```bash
 psql "$DATABASE_URL" -c "
   SELECT source, status, error_message, started_at FROM scrape_runs
-  WHERE (source ILIKE '%caloptima%' OR source ILIKE '%dmhc%' OR source ILIKE '%pih%' OR source ILIKE '%cityofhope%')
+  WHERE (source ILIKE '%caloptima%' OR source ILIKE '%dmhc%' OR source ILIKE '%pih%')
   ORDER BY started_at DESC LIMIT 12;"
 ```
-Message the Dev **only if the state changes** — for example, a Jina source starts succeeding (the key got added), or a source that was working newly fails.
+Message the Dev **only if the state changes** — for example, a recovered Jina source starts failing again.
 
 ---
 
@@ -280,7 +290,6 @@ This is for Entry 3's identity check. Each source has to be re-fetched through i
 | aetna→cvs | 10 | capped top10 by lastmod (MOVING) | standard + UA | `cvshealth.com/sitemap.xml` locs `/news/company-news\|community` sort lastmod | article `<meta publishDate>` |
 | pih_health* | ~4 | rolling | Jina default + Bearer | `r.jina.ai` `/about-us/newsroom` `## Press Releases` sec; **EXCLUDE** `/in-the-news/` | `Month DD,YYYY` |
 | dmhc* | ~57 | grows | Jina default + Bearer | `r.jina.ai` `/Resources/Newsroom/PressReleases.aspx`; URL up to first whitespace (title-attr!) | `**Month DD,YYYY**` |
-| caloptima* | ~10 | recent-only (MOVING) | Jina **browser** (`X-Engine:browser`) + Bearer; retry on "Vercel Security Checkpoint" | `r.jina.ai` `/about-us/press-releases` `## [Title](.../press-releases/<slug>)` excl self | article dateline `CITY, Calif. (Month DD,YYYY)` |
-| city_of_hope* | ~10 | recent-only | `curl_cffi impersonate=chrome120` (ONLY path; Jina blocked); retry 3× | `/about-city-of-hope/newsroom/press-releases-statements` `.card__content` | `.field--name-field-date 'Mon DD,YYYY'` |
+| caloptima | ~10 | recent-only (MOVING) | Jina **browser** (`X-Engine:browser`) + Bearer; retry on "Vercel Security Checkpoint" | `r.jina.ai` `/about-us/press-releases` `## [Title](.../press-releases/<slug>)` excl self | article dateline `CITY, Calif. (Month DD,YYYY)` |
 
-\* Currently **dead in prod** (Entry 4) — the catalog applies once it recovers. `caloptima`'s dates come from the article dateline, not the sitemap lastmod. `city_of_hope` is curl_cffi-only and fragile (intermittent 403 → retry → fail). QE holds the exact independent-parse snippet for each source if a deeper identity check is needed.
+`caloptima`'s dates come from the article dateline, not the sitemap lastmod. (City of Hope was removed from the registry on 2026-12-25 — PR #84 — so it's dropped from this catalog.) QE holds the exact independent-parse snippet for each source if a deeper identity check is needed.
