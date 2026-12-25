@@ -70,6 +70,7 @@ _CASES = {
         "no", "national", "A. earnings report with no relationship change",
         "Anthem reports Q3 earnings beat",
         "Anthem reported a Q3 earnings beat driven by cost controls.",
+        None,  # why — unused for the rejected path (no briefing), but keep the 8-tuple arity
         "Anthem (insurer)", "Q3 results",
     ),
 }
@@ -137,8 +138,12 @@ def _seed_and_send(case_name, verdict, scope, reason, title, summary, why, who, 
 
     print(f"[{case_name}] verdict={verdict} scope={scope!r} reason={reason!r}")
     print(f"           run_id={run_id} article_id={article_id} channel={channel_id} sent={sent}")
-    print(f"           -> read the posted message object in that preprod channel; "
-          f"briefings row carries who/impact (article_id={article_id}).")
+    if verdict == "no":
+        print(f"           -> rejected path: triage_results row drives the message; "
+              f"no briefing is written (article_id={article_id}).")
+    else:
+        print(f"           -> read the posted message object in that preprod channel; "
+              f"briefings row carries who/impact (article_id={article_id}).")
 
 
 def main():
