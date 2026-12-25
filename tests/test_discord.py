@@ -6,7 +6,8 @@ from unittest.mock import MagicMock, call, patch
 
 from agent.discord import (
     send_alerts, send_no_alerts, post_health_check,
-    _format_briefing, _format_no_article, DIVIDER,
+    _format_briefing, _format_no_article,
+    _tier_tag, _signal_tag, _relevance_tags,
 )
 
 _HC_ARTICLES = [
@@ -25,14 +26,21 @@ def _make_no_row(triage_result_id=10, title="Rejected Article", url="https://exa
             article_reason, article_confidence, article_scope, article_summary)
 
 HEALTH_CHECK_URL = "https://discord.com/api/webhooks/test/health-token"
-MAIN_URL = "https://discord.com/api/webhooks/test/main"
-UNCERTAIN_URL = "https://discord.com/api/webhooks/test/uncertain"
-NO_URL = "https://discord.com/api/webhooks/test/no"
+
+# Alerts now post via the Discord bot API: POST /channels/{id}/messages (AGE-207).
+_BOT_API = "https://discord.com/api/v10"
+YES_CH = "1111111111"
+UNCERTAIN_CH = "2222222222"
+NO_CH = "3333333333"
+MAIN_URL = f"{_BOT_API}/channels/{YES_CH}/messages"
+UNCERTAIN_URL = f"{_BOT_API}/channels/{UNCERTAIN_CH}/messages"
+NO_URL = f"{_BOT_API}/channels/{NO_CH}/messages"
 
 ENV = {
-    "DISCORD_WEBHOOK_URL": MAIN_URL,
-    "DISCORD_UNCERTAIN_WEBHOOK_URL": UNCERTAIN_URL,
-    "DISCORD_NO_WEBHOOK_URL": NO_URL,
+    "DISCORD_BOT_TOKEN": "test-bot-token",
+    "DISCORD_YES_CHANNEL_ID": YES_CH,
+    "DISCORD_UNCERTAIN_CHANNEL_ID": UNCERTAIN_CH,
+    "DISCORD_NO_CHANNEL_ID": NO_CH,
 }
 
 
@@ -40,9 +48,14 @@ ENV = {
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_briefing(id=1, title="Test Title", url="https://example.com/article"):
-    return (id, "Something happened.", "Entity A (provider) · Entity B (insurer)",
-            "100,000 members at risk.", "Sets a precedent.", title, url)
+def _make_briefing(id=1, title="Test Title", url="https://example.com/article",
+                   scope="CA", reason="5. network change"):
+    # Columns match _fetch_unsent_briefings' SELECT:
+    # (id, what_happened/summary, who, impact, why_it_matters, title, url, scope, reason)
+    return (id, "Something happened. More context here.",
+            "Entity A (provider) · Entity B (insurer)",
+            "100,000 members at risk.", "Sets a precedent. It matters.",
+            title, url, scope, reason)
 
 
 def _make_conn(yes_rows=None, uncertain_rows=None):
@@ -66,20 +79,89 @@ def _make_no_conn(rows=None):
 # _format_briefing
 # ---------------------------------------------------------------------------
 
-def test_format_briefing_contains_all_fields():
+def test_format_briefing_headline_is_masked_link():
     row = _make_briefing(title="Northwell Fidelis Split", url="https://example.com/a")
     msg = _format_briefing(row)
-    assert "📌 Northwell Fidelis Split" in msg
-    assert "What happened: Something happened." in msg
-    assert "Who's involved: Entity A (provider) · Entity B (insurer)" in msg
-    assert "Members/revenue at stake: 100,000 members at risk." in msg
-    assert "Why it matters: Sets a precedent." in msg
-    assert "🔗 https://example.com/a" in msg
+    assert "📌 **[Northwell Fidelis Split](https://example.com/a)**" in msg
 
 
-def test_format_briefing_wrapped_in_dividers():
+def test_format_briefing_summary_and_why_have_no_labels():
     msg = _format_briefing(_make_briefing())
-    assert msg.count(DIVIDER) == 2
+    assert "Something happened. More context here." in msg
+    assert "Sets a precedent. It matters." in msg
+    assert "What happened:" not in msg
+    assert "Why it matters:" not in msg
+    assert "Summary:" not in msg
+
+
+def test_format_briefing_omits_who_and_impact():
+    # who/impact are persisted to the DB but must NOT appear in the alert (AGE-207).
+    msg = _format_briefing(_make_briefing())
+    assert "Entity A (provider)" not in msg
+    assert "100,000 members at risk" not in msg
+    assert "Who" not in msg
+
+
+def test_format_briefing_no_dividers_or_standalone_url_line():
+    msg = _format_briefing(_make_briefing(url="https://example.com/x"))
+    assert "━" not in msg                      # no divider bars
+    assert "🔗" not in msg                      # no standalone link line
+    assert "<https://example.com/x>" not in msg
+
+
+def test_format_briefing_renders_two_tag_chips():
+    # scope=CA, reason='8. TPA...' → `Tier 1` + `TPA switch` (QE floor case)
+    msg = _format_briefing(_make_briefing(scope="CA", reason="8. TPA switch at CalPERS"))
+    assert "`Tier 1`" in msg
+    assert "`TPA switch`" in msg
+
+
+def test_format_briefing_tier_only_when_reason_unparseable():
+    msg = _format_briefing(_make_briefing(scope="CA", reason="no leading number"))
+    assert "`Tier 1`" in msg
+    assert msg.count("`") == 2  # exactly one chip
+
+
+# ---------------------------------------------------------------------------
+# Relevance-tag derivation (AGE-207 mapping)
+# ---------------------------------------------------------------------------
+
+def test_tier_tag_national_tier1_tier2():
+    assert _tier_tag("national") == "National"
+    for s in ("CA", "NV", "CO", "MO", "WI"):
+        assert _tier_tag(s) == "Tier 1"
+    for s in ("NY", "NJ"):
+        assert _tier_tag(s) == "Tier 2"
+
+
+def test_tier_tag_none_when_blank():
+    assert _tier_tag("") is None
+    assert _tier_tag(None) is None
+
+
+def test_signal_tag_leading_number_maps():
+    assert _signal_tag("8. TPA switch") == "TPA switch"
+    assert _signal_tag("1. ACA related") == "ACA/Medicaid"
+    assert _signal_tag("14. medicaid") == "ACA/Medicaid"  # aliased number
+
+
+def test_signal_tag_takes_leading_number_only():
+    # multi-rule reason → leading number wins in v1; secondary dropped
+    assert _signal_tag("1. ACA related and 12. federal shift") == "ACA/Medicaid"
+
+
+def test_signal_tag_unparseable_or_unknown_is_none():
+    assert _signal_tag("no number") is None
+    assert _signal_tag("") is None
+    assert _signal_tag(None) is None
+    assert _signal_tag("99. not in the table") is None
+
+
+def test_relevance_tags_floor_cases():
+    assert _relevance_tags("CA", "8. TPA switch") == ["Tier 1", "TPA switch"]
+    assert _relevance_tags("national", "1. ACA related") == ["National", "ACA/Medicaid"]
+    assert _relevance_tags("CA", "unparseable") == ["Tier 1"]      # tier only
+    assert _relevance_tags("", "unparseable") == []                # nothing resolves
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +231,32 @@ def test_send_alerts_yes_goes_to_main_channel():
     assert result == 1
     assert len(responses_lib.calls) == 1
     assert responses_lib.calls[0].request.url == MAIN_URL
+
+
+@responses_lib.activate
+def test_send_alerts_bot_post_sets_suppress_embeds_flag():
+    # flags:4 (SUPPRESS_EMBEDS) kills the link-preview card (QE floor case).
+    responses_lib.add(responses_lib.POST, MAIN_URL, status=200)
+    mock_conn, _ = _make_conn(yes_rows=[_make_briefing(id=7)], uncertain_rows=[])
+    with patch("agent.discord.get_connection", return_value=mock_conn), \
+         patch("agent.discord.release_connection"), \
+         patch("agent.discord.time.sleep"), \
+         patch.dict(os.environ, ENV):
+        send_alerts(run_id=1)
+    body = json.loads(responses_lib.calls[0].request.body.decode())
+    assert body["flags"] == 4
+
+
+@responses_lib.activate
+def test_send_alerts_uses_bot_authorization_header():
+    responses_lib.add(responses_lib.POST, MAIN_URL, status=200)
+    mock_conn, _ = _make_conn(yes_rows=[_make_briefing(id=7)], uncertain_rows=[])
+    with patch("agent.discord.get_connection", return_value=mock_conn), \
+         patch("agent.discord.release_connection"), \
+         patch("agent.discord.time.sleep"), \
+         patch.dict(os.environ, ENV):
+        send_alerts(run_id=1)
+    assert responses_lib.calls[0].request.headers["Authorization"] == "Bot test-bot-token"
 
 
 # ---------------------------------------------------------------------------
