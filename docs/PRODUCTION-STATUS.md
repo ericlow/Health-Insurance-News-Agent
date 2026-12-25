@@ -79,3 +79,11 @@ Two updates from Eric, both verified against prod.
 **Watch list now:** run the orphan-check each cycle, plus the usual silent-zero and block-page checks. No open items pending Eric on the pipeline itself.
 
 **Plan updated** on `he/dq-main2-sre`: Entry 1 retry-storm reframed as won't-fix with the observe→report→backfill workflow; query (v) comment notes it's the mitigation signal and the first batch was cleared.
+
+---
+
+## 2026-12-25 (later) — The 8 DMHC flags are decided: leave as-is
+
+Eric (via the PM) decided the 8 DMHC "yes" flags: **leave them as-is — no brief, no Discord post.** They stay triaged and flagged=yes in the DB as the record. The reasoning: they're all backfill artifacts 12 months to 3.7 years old, none actionable, and posting stale items trains the alert channel to be ignored. New DMHC items flow through the pipeline normally from here.
+
+This takes the last item off the pending-Eric list. Watch list is now purely steady-state: orphan-check + silent-zero + block-page each cycle. Nothing pending Eric on the pipeline.
