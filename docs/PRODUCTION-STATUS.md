@@ -78,6 +78,21 @@ Two updates from Eric, both verified against prod.
 
 **Watch list now:** run the orphan-check each cycle, plus the usual silent-zero and block-page checks. No open items pending Eric on the pipeline itself.
 
+---
+
+## 2026-12-25 07:32 UTC — Cycle (post-deploy): HEALTHY, with one plan refinement
+
+Checked after PR #84 (City of Hope removal) and PR #85 (a skill doc, pipeline-irrelevant) deployed, and after QE flagged the 07:23 tick. All verified against prod.
+
+- **Entry 1 (run-shape):** the 07:23 tick **double-executed** — two beckers rows at 07:23:30 and 07:26:38, one CloudWatch RequestId with two REPORT durations (128s + 67s). This is the known retry class recurring. New detail: **neither pass hit the 300s timeout**, so this time the retry was not timeout-driven — any async hiccup triggers it. No harm: both passes completed, orphan-check returned 0, and QE confirmed 0 duplicate Discord posts (the post path was idempotent).
+- **Entry 1 orphan-check (query v):** 0 orphans. The double-fire didn't strand anything.
+- **Entry 4 (Jina sources):** all three healthy on this tick — caloptima 10, dmhc 57, pih 4. Confirms the recovery; Entry 4 already marked closed.
+- **Entry 2 / 3:** 23 sources, no silent-zero, no block-page sentinels. City of Hope absent from the tick, as expected post-removal.
+
+**Plan refinement:** broadened Entry 1 to say the retry is **not only a timeout symptom** — a sub-300s run can double-fire on any async hiccup — and that the beckers-count signature, not duration, is the test for a double-run.
+
+**Reported to Dev:** no new problem (known won't-fix class recurred, no harm); sent a brief FYI noting the sub-300s recurrence and the plan refinement. **This is a real cycle** — resets the ~daily clock.
+
 **Plan updated** on `he/dq-main2-sre`: Entry 1 retry-storm reframed as won't-fix with the observe→report→backfill workflow; query (v) comment notes it's the mitigation signal and the first batch was cleared.
 
 ---

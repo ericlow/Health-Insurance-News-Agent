@@ -49,7 +49,7 @@ The pipeline is one Lambda run. In that one run it scrapes all 23 sources, triag
 
 ### Healthy signal (ALL must hold per scheduled tick)
 - (a) **Exactly ONE `beckers` `scrape_runs` row per ~6h tick.** More than one inside a ~15-min window means a retry storm.
-- (b) **Max pipeline duration < 300s.** Today's clean run was ~89s end-to-end. `Duration: 300000.00 ms` means it hit the timeout.
+- (b) **Max pipeline duration < 300s.** Today's clean run was ~89s end-to-end. `Duration: 300000.00 ms` means it hit the timeout. But note: a run **under** 300s can still double-fire (see the failure modes — the retry isn't only a timeout symptom), so use the beckers-count signature in (a), not duration, as the test for a double-run.
 - (c) **Exactly one `[scheduler] Pipeline run complete` per tick** in CloudWatch logs.
 - (d) **Every source that ran has `status='completed'` with `found` ≥ its baseline** (Entry 2).
 
@@ -120,7 +120,8 @@ Watch out on a first-sight or backfill day — a newly added source, or a run af
 ### Failure modes
 - **300s timeout → retry storm.** The Lambda has no `EventInvokeConfig`, so it uses the AWS default of `maxRetryAttempts=2`. That means 1 original run plus 2 retries — three full pipeline passes, all sharing one RequestId. The symptom: three duplicate health-check posts, and alerts arriving about 12 minutes late (only the final pass, the one that completes, sends them).
 - **ANCHOR INCIDENT (2026-12-23 14:00 UTC = 6am PT):** the first run timed out at 300s while triaging and summarizing ~100 first-sight backfill articles, then retried 3×. In the DB it shows up as a `scrape_runs` cluster spanning **14:00→14:11 UTC** (two waves of ~24 rows), versus the single ~1-minute cluster of a healthy tick.
-- **STATUS: WON'T-FIX / accepted risk (Eric, 2026-12-25).** There is no config change coming — `maxRetryAttempts` and the timeout stay as they are. So treat the retry storm as an **accepted standing condition**, not a defect to chase: a heavy run may time out and retry, and that can orphan articles (insert them in the pass that dies, then dedup them out of the retry so they never get triaged). Do **not** keep surfacing the timeout itself as needing a fix.
+- **NOT only a timeout (learned 2026-12-25 07:23).** The retry is broader than the heavy-backfill/timeout case above. Because `maxRetryAttempts` ≥ 1, **any** async hiccup makes AWS re-run the whole pipeline — even a run well under 300s. On 2026-12-25 the 07:23 tick double-executed with one RequestId (`df9a89d5`) and two REPORT durations of 128s and 67s — neither near the timeout — showing as two beckers rows (07:23:30 + 07:26:38). So a double-fire can happen on any tick, not just a slow one. That run orphaned nothing (both passes completed) and the Discord post path was idempotent (0 duplicate posts), so no user-visible harm that time.
+- **STATUS: WON'T-FIX / accepted risk (Eric, 2026-12-25).** There is no config change coming — `maxRetryAttempts` and the timeout stay as they are. So treat the double-run as an **accepted standing condition**, not a defect to chase: any tick may run twice, and on a run that dies mid-pass that can orphan articles (insert them in the pass that dies, then dedup them out of the retry so they never get triaged). Do **not** keep surfacing the retry itself as needing a fix. The orphan-check (query v) is the mitigation; run it every cycle.
   - **The mitigation is the orphan-check**, Entry 1 query (v). Run it every cycle. When it shows untriaged orphans, flag the count and sources to the Dev; the Dev runs a triage backfill (a re-scrape won't help — the orphans dedup). Workflow: SRE observes → reports → Dev backfills. The first batch (61 orphans on 2026-12-25) was cleared this way.
 
 ---
