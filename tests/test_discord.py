@@ -311,57 +311,14 @@ def test_send_alerts_uses_bot_authorization_header():
 
 
 # ---------------------------------------------------------------------------
-# send_alerts — uncertain briefings go to uncertain channel
+# send_alerts — 2-way (AGE-208): yes only, no uncertain tier / Maybe channel
 # ---------------------------------------------------------------------------
 
 @responses_lib.activate
-def test_send_alerts_uncertain_goes_to_uncertain_channel():
-    responses_lib.add(responses_lib.POST, UNCERTAIN_URL, status=204)
-
-    mock_conn, _ = _make_conn(yes_rows=[], uncertain_rows=[_make_briefing(id=8)])
-
-    with patch("agent.discord.get_connection", return_value=mock_conn), \
-         patch("agent.discord.release_connection"), \
-         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
-         patch("agent.discord.time.sleep"), \
-         patch.dict(os.environ, ENV):
-        result = send_alerts(run_id=1)
-
-    assert result == 1
-    assert len(responses_lib.calls) == 1
-    assert responses_lib.calls[0].request.url == UNCERTAIN_URL
-
-
-@responses_lib.activate
-def test_send_alerts_uncertain_not_sent_to_main_channel():
-    responses_lib.add(responses_lib.POST, UNCERTAIN_URL, status=204)
-
-    mock_conn, _ = _make_conn(yes_rows=[], uncertain_rows=[_make_briefing(id=9)])
-
-    with patch("agent.discord.get_connection", return_value=mock_conn), \
-         patch("agent.discord.release_connection"), \
-         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
-         patch("agent.discord.time.sleep"), \
-         patch.dict(os.environ, ENV):
-        send_alerts(run_id=1)
-
-    posted_urls = [c.request.url for c in responses_lib.calls]
-    assert MAIN_URL not in posted_urls
-
-
-# ---------------------------------------------------------------------------
-# send_alerts — both verdicts in same run
-# ---------------------------------------------------------------------------
-
-@responses_lib.activate
-def test_send_alerts_routes_yes_and_uncertain_to_separate_channels():
+def test_send_alerts_marks_yes_sent():
     responses_lib.add(responses_lib.POST, MAIN_URL, status=204)
-    responses_lib.add(responses_lib.POST, UNCERTAIN_URL, status=204)
 
-    mock_conn, mock_cur = _make_conn(
-        yes_rows=[_make_briefing(id=1)],
-        uncertain_rows=[_make_briefing(id=2)],
-    )
+    mock_conn, mock_cur = _make_conn(yes_rows=[_make_briefing(id=3)])
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
@@ -370,21 +327,18 @@ def test_send_alerts_routes_yes_and_uncertain_to_separate_channels():
          patch.dict(os.environ, ENV):
         result = send_alerts()
 
-    assert result == 2
-    posted_urls = [c.request.url for c in responses_lib.calls]
-    assert MAIN_URL in posted_urls
-    assert UNCERTAIN_URL in posted_urls
+    assert result == 1
+    update_calls = [c for c in mock_cur.execute.call_args_list if "UPDATE briefings" in str(c)]
+    all_sent_ids = [id for c in update_calls for id in c.args[1][1]]
+    assert 3 in all_sent_ids
 
 
 @responses_lib.activate
-def test_send_alerts_marks_both_verdicts_sent():
+def test_send_alerts_never_posts_to_uncertain_channel():
+    # 2-way triage: there is no uncertain tier, so nothing may hit the old Maybe channel.
     responses_lib.add(responses_lib.POST, MAIN_URL, status=204)
-    responses_lib.add(responses_lib.POST, UNCERTAIN_URL, status=204)
 
-    mock_conn, mock_cur = _make_conn(
-        yes_rows=[_make_briefing(id=3)],
-        uncertain_rows=[_make_briefing(id=4)],
-    )
+    mock_conn, _ = _make_conn(yes_rows=[_make_briefing(id=5)])
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
@@ -393,11 +347,27 @@ def test_send_alerts_marks_both_verdicts_sent():
          patch.dict(os.environ, ENV):
         send_alerts()
 
-    # Each article is marked sent immediately after posting — two separate UPDATEs
-    update_calls = [c for c in mock_cur.execute.call_args_list if "UPDATE briefings" in str(c)]
-    all_sent_ids = [id for c in update_calls for id in c.args[1][1]]
-    assert 3 in all_sent_ids
-    assert 4 in all_sent_ids
+    posted_urls = [c.request.url for c in responses_lib.calls]
+    assert UNCERTAIN_URL not in posted_urls
+    assert posted_urls == [MAIN_URL]
+
+
+@responses_lib.activate
+def test_send_alerts_tolerates_missing_uncertain_webhook_env():
+    # Eric deletes the Maybe channel + its webhook; send_alerts must not read it / KeyError.
+    responses_lib.add(responses_lib.POST, MAIN_URL, status=204)
+    env_no_uncertain = {k: v for k, v in ENV.items() if k != "DISCORD_UNCERTAIN_WEBHOOK_URL"}
+
+    mock_conn, _ = _make_conn(yes_rows=[_make_briefing(id=6)])
+
+    with patch("agent.discord.get_connection", return_value=mock_conn), \
+         patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
+         patch("agent.discord.time.sleep"), \
+         patch.dict(os.environ, env_no_uncertain, clear=True):
+        result = send_alerts(run_id=1)
+
+    assert result == 1  # yes briefing posted, no KeyError on the absent uncertain webhook
 
 
 # ---------------------------------------------------------------------------

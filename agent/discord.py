@@ -242,30 +242,27 @@ def _post_briefings(conn, briefings, channel_id):
 
 
 def send_alerts(run_id=None):
-    """Route unsent briefings to verdict-specific channels, bot-posted.
+    """Bot-post unsent 'yes' briefings to the yes channel.
 
-    The channel is derived from each verdict's webhook (AGE-207):
-    yes       → channel of DISCORD_WEBHOOK_URL
-    uncertain → channel of DISCORD_UNCERTAIN_WEBHOOK_URL
+    Triage is 2-way yes/no (AGE-208): only 'yes' articles are briefed and alerted. The
+    channel is derived from DISCORD_WEBHOOK_URL (AGE-207). There is no 'uncertain' tier
+    anymore — DISCORD_UNCERTAIN_WEBHOOK_URL is never read, so it may be absent from env.
+    Former-uncertain articles are stored as 'no' and surface via send_no_alerts.
 
     Args:
         run_id: if provided, only sends briefings from that scrape run.
 
     Returns:
-        int: total number of briefings sent across both channels.
+        int: number of briefings sent.
     """
     conn = get_connection()
     try:
         yes_briefings = _fetch_unsent_briefings(conn, 'yes', run_id)
-        uncertain_briefings = _fetch_unsent_briefings(conn, 'uncertain', run_id)
 
         sent = 0
         if yes_briefings:
             channel_id = _channel_id_for_webhook(os.environ["DISCORD_WEBHOOK_URL"])
             sent += _post_briefings(conn, yes_briefings, channel_id)
-        if uncertain_briefings:
-            channel_id = _channel_id_for_webhook(os.environ["DISCORD_UNCERTAIN_WEBHOOK_URL"])
-            sent += _post_briefings(conn, uncertain_briefings, channel_id)
 
         return sent
     finally:
