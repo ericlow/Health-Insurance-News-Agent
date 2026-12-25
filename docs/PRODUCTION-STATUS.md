@@ -102,3 +102,19 @@ Checked after PR #84 (City of Hope removal) and PR #85 (a skill doc, pipeline-ir
 Eric (via the PM) decided the 8 DMHC "yes" flags: **leave them as-is — no brief, no Discord post.** They stay triaged and flagged=yes in the DB as the record. The reasoning: they're all backfill artifacts 12 months to 3.7 years old, none actionable, and posting stale items trains the alert channel to be ignored. New DMHC items flow through the pipeline normally from here.
 
 This takes the last item off the pending-Eric list. Watch list is now purely steady-state: orphan-check + silent-zero + block-page each cycle. Nothing pending Eric on the pipeline.
+
+_(Note: the two entries above — this one and the 07:32 cycle — are out of strict time order in the file; this DMHC decision came first. Left as-is to avoid churn.)_
+
+---
+
+## 2026-12-25 09:36 UTC — Cycle (post-AGE-208 deploy): HEALTHY; triage 2-way not yet exercised
+
+Two new deploys landed since the last cycle: AGE-208 (09:23, "deprecate the uncertain triage tier — 2-way yes/no", **touches triage logic**) and AGE-210 (09:33, docs-only). The triage change triggered this real check. All verified against prod.
+
+- **Entry 1 (run-shape):** the 09:25 tick (right after AGE-208 deployed) ran clean — one beckers row at 09:25:04 (no double-fire), 23 of 23 sources completed, 0 failed. Orphan-check: 0.
+- **Triage 2-way: ran clean but NOT yet exercised.** The 09:25 tick brought no new articles, so triage wrote no rows. The newest triage rows are from 05:30 (65 "no", 9 "yes" — already no "uncertain"), which predates AGE-208. So I've confirmed the pipeline runs clean post-deploy, but I have **not** yet seen a fresh triage row to prove the 2-way behavior. **Watch the next tick that triages new articles** to confirm only yes/no come through and nothing is silently skipped (per the Pipeline Change Verification Standard).
+- **My plan needed no edit** — observability.md never referenced the "uncertain" tier (checked), so deprecating it doesn't make the plan stale.
+- **Entry 2 (silent-zero):** 23 sources at/near baseline. One cosmetic artifact: `city_of_hope` still appears in the recency-guarded list at found=10 — that's its final pre-removal run (within 24h), not a live source. It's healthy-looking so it won't false-alarm, and it ages out of the 24h window by ~tomorrow. Benign.
+- **Entry 3:** no block-page sentinels.
+
+**Reported to Dev:** no new problem (post-deploy tick healthy). **Pending verification:** the triage 2-way behavior, next time new articles flow. **This is a real cycle** — resets the ~daily clock; but I'll check again at the next tick with new articles rather than wait a full day, to close the triage verification.
