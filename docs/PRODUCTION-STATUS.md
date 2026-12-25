@@ -53,3 +53,15 @@ Eric added `JINA_API_KEY` to the Lambda env (now 7 vars). The Dev triggered one 
 **What this needs (Dev/Eric actions, not SRE):** set `maxRetryAttempts=0` and raise the timeout 300s→900s (now urgent), and run a triage backfill for the 61 orphans — a re-scrape won't fix them because they'll just dedup.
 
 **Reported to Dev:** the Dev found and reported both to Eric first; I corroborated with independent verification. **Plan updated:** Entry 4 source states, Finding 2 status, and a new orphan-check query in Entry 1 (see commit). **Next check:** tighter — watch the next tick for whether the retry-storm fix landed and whether city_of_hope fills bodies.
+
+---
+
+## 2026-12-25 (later) — City of Hope removed; Entry 4 now closed
+
+Eric pulled the City of Hope feature. PR #84 merged to main (`46cc185`), deploy green. The registry is back to 23 sources, the monitor and its test are deleted, and `curl_cffi` is dropped from requirements. The next prod tick won't scrape it.
+
+This closes Entry 4 entirely. The 3 Jina sources recovered via the key; City of Hope is resolved by removal (so its flaky-Cloudflare watch is dropped). Its old DB rows were left in place, but the 24h recency guard already keeps that retired string from reading as a live zero — same as `scripps.org/news`.
+
+Plan updated on `he/dq-main2-sre`: Entry 4 marked closed, City of Hope dropped from the Appendix catalog, and the "23 of 24 / 24 sources" counts corrected to 23. Handed to the Dev to land.
+
+**Still open (my watch list):** the retry-storm / 300s timeout (Finding 2, unfixed) and the 61 untriaged orphans (dmhc 57 + pih 4), both pending Eric.
