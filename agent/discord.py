@@ -190,6 +190,26 @@ def _mark_no_sent(conn, triage_result_ids):
 _DISCORD_SEND_DELAY = 0.5  # seconds between bot POSTs to avoid rate limiting
 
 
+_CHANNEL_CACHE = {}
+
+
+def _channel_id_for_webhook(webhook_url):
+    """Resolve the channel id a webhook posts to, via GET /webhooks/{id}/{token} (AGE-207).
+
+    Alerts bot-post to a channel id, but we deliberately keep NO channel ids in env: each
+    environment already has its verdict webhook (prod → prod channel, preprod → preprod
+    channel), so deriving the channel from the webhook keeps routing env-correct using the
+    config we already have. Cached per process (cold start) — a webhook's channel is stable.
+    """
+    channel_id = _CHANNEL_CACHE.get(webhook_url)
+    if channel_id is None:
+        resp = requests.get(webhook_url, timeout=10)
+        resp.raise_for_status()
+        channel_id = resp.json()["channel_id"]
+        _CHANNEL_CACHE[webhook_url] = channel_id
+    return channel_id
+
+
 def _bot_post(channel_id, content):
     """Post a message to a Discord channel via the bot API (AGE-207).
 
@@ -221,8 +241,9 @@ def _post_briefings(conn, briefings, channel_id):
 def send_alerts(run_id=None):
     """Route unsent briefings to verdict-specific channels, bot-posted.
 
-    yes       → DISCORD_YES_CHANNEL_ID
-    uncertain → DISCORD_UNCERTAIN_CHANNEL_ID
+    The channel is derived from each verdict's webhook (AGE-207):
+    yes       → channel of DISCORD_WEBHOOK_URL
+    uncertain → channel of DISCORD_UNCERTAIN_WEBHOOK_URL
 
     Args:
         run_id: if provided, only sends briefings from that scrape run.
@@ -237,9 +258,11 @@ def send_alerts(run_id=None):
 
         sent = 0
         if yes_briefings:
-            sent += _post_briefings(conn, yes_briefings, os.environ["DISCORD_YES_CHANNEL_ID"])
+            channel_id = _channel_id_for_webhook(os.environ["DISCORD_WEBHOOK_URL"])
+            sent += _post_briefings(conn, yes_briefings, channel_id)
         if uncertain_briefings:
-            sent += _post_briefings(conn, uncertain_briefings, os.environ["DISCORD_UNCERTAIN_CHANNEL_ID"])
+            channel_id = _channel_id_for_webhook(os.environ["DISCORD_UNCERTAIN_WEBHOOK_URL"])
+            sent += _post_briefings(conn, uncertain_briefings, channel_id)
 
         return sent
     finally:
@@ -263,7 +286,7 @@ def send_no_alerts(run_id=None):
         if not articles:
             return 0
 
-        channel_id = os.environ["DISCORD_NO_CHANNEL_ID"]
+        channel_id = _channel_id_for_webhook(os.environ["DISCORD_NO_WEBHOOK_URL"])
         count = 0
         for (triage_result_id, title, url,
              article_flag,

@@ -8,6 +8,7 @@ from agent.discord import (
     send_alerts, send_no_alerts, post_health_check,
     _format_briefing, _format_no_article,
     _tier_tag, _signal_tag, _relevance_tags,
+    _channel_id_for_webhook, _CHANNEL_CACHE,
 )
 
 _HC_ARTICLES = [
@@ -27,8 +28,12 @@ def _make_no_row(triage_result_id=10, title="Rejected Article", url="https://exa
 
 HEALTH_CHECK_URL = "https://discord.com/api/webhooks/test/health-token"
 
-# Alerts now post via the Discord bot API: POST /channels/{id}/messages (AGE-207).
+# Alerts derive the channel from each verdict's webhook, then bot-post via
+# POST /channels/{id}/messages (AGE-207).
 _BOT_API = "https://discord.com/api/v10"
+MAIN_WEBHOOK = "https://discord.com/api/webhooks/100/yes-token"
+UNCERTAIN_WEBHOOK = "https://discord.com/api/webhooks/200/unc-token"
+NO_WEBHOOK = "https://discord.com/api/webhooks/300/no-token"
 YES_CH = "1111111111"
 UNCERTAIN_CH = "2222222222"
 NO_CH = "3333333333"
@@ -38,10 +43,22 @@ NO_URL = f"{_BOT_API}/channels/{NO_CH}/messages"
 
 ENV = {
     "DISCORD_BOT_TOKEN": "test-bot-token",
-    "DISCORD_YES_CHANNEL_ID": YES_CH,
-    "DISCORD_UNCERTAIN_CHANNEL_ID": UNCERTAIN_CH,
-    "DISCORD_NO_CHANNEL_ID": NO_CH,
+    "DISCORD_WEBHOOK_URL": MAIN_WEBHOOK,
+    "DISCORD_UNCERTAIN_WEBHOOK_URL": UNCERTAIN_WEBHOOK,
+    "DISCORD_NO_WEBHOOK_URL": NO_WEBHOOK,
 }
+
+
+def _fake_channel(webhook_url):
+    """Stand-in for _channel_id_for_webhook: map each test webhook to its channel."""
+    return {MAIN_WEBHOOK: YES_CH, UNCERTAIN_WEBHOOK: UNCERTAIN_CH, NO_WEBHOOK: NO_CH}[webhook_url]
+
+
+@pytest.fixture(autouse=True)
+def _clear_channel_cache():
+    _CHANNEL_CACHE.clear()
+    yield
+    _CHANNEL_CACHE.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +182,25 @@ def test_relevance_tags_floor_cases():
 
 
 # ---------------------------------------------------------------------------
+# _channel_id_for_webhook — derive channel from the verdict webhook, cached
+# ---------------------------------------------------------------------------
+
+@responses_lib.activate
+def test_channel_id_for_webhook_resolves_channel():
+    responses_lib.add(responses_lib.GET, MAIN_WEBHOOK, json={"channel_id": YES_CH}, status=200)
+    assert _channel_id_for_webhook(MAIN_WEBHOOK) == YES_CH
+
+
+@responses_lib.activate
+def test_channel_id_for_webhook_caches_per_process():
+    responses_lib.add(responses_lib.GET, MAIN_WEBHOOK, json={"channel_id": YES_CH}, status=200)
+    _channel_id_for_webhook(MAIN_WEBHOOK)
+    _channel_id_for_webhook(MAIN_WEBHOOK)  # second call must hit the cache, not the API
+    get_calls = [c for c in responses_lib.calls if c.request.method == "GET"]
+    assert len(get_calls) == 1
+
+
+# ---------------------------------------------------------------------------
 # _format_no_article
 # ---------------------------------------------------------------------------
 
@@ -224,6 +260,7 @@ def test_send_alerts_yes_goes_to_main_channel():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         result = send_alerts(run_id=1)
@@ -240,6 +277,7 @@ def test_send_alerts_bot_post_sets_suppress_embeds_flag():
     mock_conn, _ = _make_conn(yes_rows=[_make_briefing(id=7)], uncertain_rows=[])
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         send_alerts(run_id=1)
@@ -253,6 +291,7 @@ def test_send_alerts_uses_bot_authorization_header():
     mock_conn, _ = _make_conn(yes_rows=[_make_briefing(id=7)], uncertain_rows=[])
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         send_alerts(run_id=1)
@@ -271,6 +310,7 @@ def test_send_alerts_uncertain_goes_to_uncertain_channel():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         result = send_alerts(run_id=1)
@@ -288,6 +328,7 @@ def test_send_alerts_uncertain_not_sent_to_main_channel():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         send_alerts(run_id=1)
@@ -312,6 +353,7 @@ def test_send_alerts_routes_yes_and_uncertain_to_separate_channels():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         result = send_alerts()
@@ -334,6 +376,7 @@ def test_send_alerts_marks_both_verdicts_sent():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         send_alerts()
@@ -357,6 +400,7 @@ def test_send_alerts_does_not_mark_sent_on_webhook_error():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch.dict(os.environ, ENV):
         with pytest.raises(Exception):
             send_alerts(run_id=1)
@@ -391,6 +435,7 @@ def test_send_no_alerts_posts_to_no_channel():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         result = send_no_alerts(run_id=1)
@@ -411,6 +456,7 @@ def test_send_no_alerts_marks_triage_results_sent():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         send_no_alerts()
@@ -429,6 +475,7 @@ def test_send_no_alerts_returns_count():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch("agent.discord.time.sleep"), \
          patch.dict(os.environ, ENV):
         result = send_no_alerts()
@@ -444,6 +491,7 @@ def test_send_no_alerts_does_not_mark_sent_on_webhook_error():
 
     with patch("agent.discord.get_connection", return_value=mock_conn), \
          patch("agent.discord.release_connection"), \
+         patch("agent.discord._channel_id_for_webhook", side_effect=_fake_channel), \
          patch.dict(os.environ, ENV):
         with pytest.raises(Exception):
             send_no_alerts(run_id=1)
