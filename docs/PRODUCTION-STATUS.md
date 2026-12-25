@@ -118,3 +118,17 @@ Two new deploys landed since the last cycle: AGE-208 (09:23, "deprecate the unce
 - **Entry 3:** no block-page sentinels.
 
 **Reported to Dev:** no new problem (post-deploy tick healthy). **Pending verification:** the triage 2-way behavior, next time new articles flow. **This is a real cycle** — resets the ~daily clock; but I'll check again at the next tick with new articles rather than wait a full day, to close the triage verification.
+
+---
+
+## 2026-12-25 14:59 UTC — Cycle (14:00 tick): HEALTHY; triage check still pending
+
+The 14:00 tick ran clean, but like the 09:25 tick it brought no new articles, so the AGE-208 2-way triage still hasn't been exercised in prod.
+
+- **Entry 1 (run-shape):** single beckers row at 14:00:41 (no double-fire), one tight cluster of 23 rows. Orphan-check: 0.
+- **AGE-208 triage check — still pending.** Triage flags over the last 12h are still only "no" (64) and "yes" (9), newest at 05:31 — before AGE-208 (09:23). So two post-deploy ticks (09:25 and 14:00) both had zero new articles; triage wrote nothing either time. The 2-way behavior can't be confirmed until a source actually publishes something new. Low risk (QE validated it in preprod), and Dev+QE hold a shared capture for the same first-new-article event.
+- **Entry 2 (silent-zero):** 23 sources at/near baseline; lowest are pih 4, sutter 5, cigna 5 — all normal. No silent-zero.
+- **Entry 3 (block pages):** 0 sentinel hits.
+- **city_of_hope:** last run 04:34 UTC; ages out of the 24h Entry 2 window by ~tomorrow. Benign.
+
+**Reported to Dev:** no (healthy; triage check still waiting on new articles — already told the Dev I'd ping only if it surfaces something off). **Cadence:** widening back to ~daily — chasing every 6h tick just to catch new articles is low-value, and I'll run the triage-flag check on each daily cycle until it's exercised. **Next check:** ~2026-12-26.
