@@ -73,6 +73,19 @@ _CASES = {
         None,  # why — unused for the rejected path (no briefing), but keep the 8-tuple arity
         "Anthem (insurer)", "Q3 results",
     ),
+    # Isolates the tier-tag word-boundary fix (AGE-207 Reviewer): the scope contains the
+    # words 'coverage' (CO) and 'statewide' (WI) — pre-fix those substrings emitted a bogus
+    # tier chip. reason is parseable (5 -> Network change). Expected post-fix: EXACTLY ONE
+    # chip 'Network change', NO tier chip.
+    "messy-scope": (
+        "uncertain", "statewide coverage expansion", "5. network change",
+        "State expands a statewide coverage requirement affecting network adequacy",
+        "A state regulator expanded a coverage requirement that reshapes network-adequacy "
+        "rules for all plans. The change takes effect next plan year.",
+        "This drives the tier-tag fix end-to-end: the messy scope must not produce a tier "
+        "chip, so the alert should carry only the signal tag.",
+        "State regulator", "Statewide",
+    ),
 }
 
 _WEBHOOK_ENV = {
