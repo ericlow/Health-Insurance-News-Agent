@@ -92,7 +92,7 @@ psql "$DATABASE_URL" -c "SELECT source, count(*) FROM scrape_runs WHERE started_
 # NOTE: this canNOT catch a MISSED run — a source that writes no row is simply absent from GROUP BY, never count=0.
 # To catch a source that silently stopped emitting ANY row (dropped from registry / crashed before the run-row insert),
 # diff the tick's source set against the known active roster instead:
-psql "$DATABASE_URL" -c "WITH tick AS (SELECT DISTINCT source FROM scrape_runs WHERE started_at > now()-interval '6 hours') SELECT count(*) AS sources_this_tick FROM tick;"  # expect = active roster size (20 working today; 24 incl the 4 dead that still write a failed row)
+psql "$DATABASE_URL" -c "WITH tick AS (SELECT DISTINCT source FROM scrape_runs WHERE started_at > now()-interval '6 hours') SELECT count(*) AS sources_this_tick FROM tick;"  # expect 24 rows (23 completing + city_of_hope flaky); all 24 write a row each tick even when a source fails
 # (ii) STUCK/HUNG run that never reached a terminal state — THIS is what the naive rows-present check missed.
 # Bound BOTH ends: older than 5min (a healthy run finishes in seconds) AND within the last ~12h (current/prev tick).
 # The upper bound matters — prod holds ancient orphaned 'running' rows from 2026-08-27 (scripps.org/news, hoag,
@@ -102,6 +102,12 @@ psql "$DATABASE_URL" -c "SELECT * FROM scrape_runs WHERE status='running' AND st
 psql "$DATABASE_URL" -c "SELECT source, completed_at-started_at AS dur FROM scrape_runs WHERE status='completed' AND started_at > now()-interval '24 hours' ORDER BY dur DESC LIMIT 10;"
 # (iv) ROW<->RUN tie — articles_new must equal rows actually written with that scrape_run_id (partial-write/accounting bug)
 psql "$DATABASE_URL" -c "SELECT sr.id, sr.articles_new, count(a.id) FROM scrape_runs sr LEFT JOIN articles a ON a.scrape_run_id=sr.id WHERE sr.status='completed' AND sr.started_at > now()-interval '24 hours' GROUP BY 1,2 HAVING sr.articles_new<>count(a.id);"
+# (v) UNTRIAGED ORPHANS — an article inserted but never triaged. In a healthy run, every new article gets a
+# triage_results row in the SAME run. A row in 'articles' with no triage_results (and older than ~15 min, so it
+# isn't just mid-run) means it was inserted but never processed. This is the harm a retry storm causes: pass 1
+# inserts, then times out before triage; pass 2 re-scrapes but dedups those articles out, so they never get triaged.
+# (On 2026-12-25 this left 61 orphans: dmhc 57 + pih 4. A re-scrape will NOT fix them — they need a triage backfill.)
+psql "$DATABASE_URL" -c "SELECT a.source, count(*) untriaged FROM articles a LEFT JOIN triage_results t ON t.article_id=a.id WHERE t.id IS NULL AND a.first_seen_at < now()-interval '15 minutes' AND a.first_seen_at > now()-interval '7 days' GROUP BY a.source ORDER BY untriaged DESC;"
 ```
 
 **Discord (needs read access — bot token or browser):** three identical health-check posts within ~11 minutes is the duplicate-post symptom of a retry storm.
@@ -154,7 +160,7 @@ Read the top of the list first — the lowest `found` values — because that's 
 A newly added source has few or no prior rows to compare against, so use QE's handoff baseline for it until a few prod ticks pile up. Also, `uc_davis` legitimately swings between 0 and 30 (its RSS feed is sometimes empty). So don't treat a single 0 from it as broken — but a 0 that *persists* is.
 
 ### Failure modes
-- **Silent zero** (`found=0, status=completed`) — a broken scraper that looks green. Flag any source that is actively running but stuck at 0. _As of 2026-12-24 there is **no live silent-zero** among the 20 active sources — all are at or near baseline._
+- **Silent zero** (`found=0, status=completed`) — a broken scraper that looks green. Flag any source that is actively running but stuck at 0. _As of 2026-12-25, 23 of 24 sources run and sit at or near baseline; city_of_hope is flaky (Entry 4). No live silent-zero._
 - **KFF partial drop** — KFF is 7 state feeds at ~10 each, so ~70 total. A drop to ~10 or ~20 means some of the state feeds silently stopped. 70 is the number that says the whole feed is healthy.
 - **RSS caps are normal; drops below them are not** — cigna is capped at 5, healthcare_dive at ~19, KFF at ~70. The cap itself is fine; falling below it is the problem.
 - **CMS migration or endpoint retirement** — `found` drops to 0, or the titles come back empty or garbled. Sometimes the source's URL itself is retired and replaced. Known history: covered_ca (Jekyll → Sanity), scan (Next.js Pages → App Router, which killed the `__NEXT_DATA__` blob the scraper relied on), caloptima and scan (Sitecore + Next.js).
@@ -215,14 +221,20 @@ Most differences between the live listing and the stored rows are harmless. Here
 
 ---
 
-## ENTRY 4 — LIVE PROD DEFECTS (standing findings as of 2026-12-24)
+## ENTRY 4 — SOURCE DEFECTS (updated 2026-12-25: Jina key added)
 
-**4 of the 24 sources have never once succeeded in production** — zero completed runs ever, failed on every run. So 20 of 24 actually work in production today, not 24. These are already reported to the Dev. Don't re-report them each tick, but do keep tracking that they're still dead.
+**History (2026-12-24):** 4 of the 24 sources had never once succeeded in production. The table below is their root cause, kept for the record.
 
-| Source | Error | Root cause | Fix |
+**Now (2026-12-25):** Eric added `JINA_API_KEY` to the Lambda env (7 vars). Three of the four recovered on the next run; the fourth is flaky.
+- `pih_health` (found=4), `dmhc` (found=57), `caloptima` (found=10) — **recovered.** The missing key was the whole problem.
+- `city_of_hope` — **flaky, not fixed.** It now completes sometimes, but the Cloudflare block from Lambda is intermittent, not permanent: on 2026-12-25 it found 10 items but only 2 bodies came back. Watch its run-to-run success rate and body-fill ratio; expect some ticks to fail. Don't treat a single failure as new.
+
+So production now runs 23 of 24 sources, with city_of_hope unreliable. Keep tracking city_of_hope; don't re-report the three recovered ones unless they regress.
+
+| Source | Error (historical) | Root cause | Resolution |
 |---|---|---|---|
-| pih_health, dmhc, caloptima | `'JINA_API_KEY'` (Python KeyError) | Lambda env has **no `JINA_API_KEY`**. Env = ANTHROPIC_API_KEY, DATABASE_URL, 4× DISCORD_*. The 3 Jina-based monitors crash on first line. | Add `JINA_API_KEY` to Lambda env. **Not a code change** — `deploy.yml` only does `update-function-code`, never touches env. |
-| city_of_hope | `City of Hope listing unreachable (Cloudflare block after retries)` | `curl_cffi` TLS impersonation clears Cloudflare from laptop/preprod but **not from Lambda datacenter IPs** (Cloudflare challenges datacenter IP reputation regardless of TLS fingerprint). | Likely **unfixable on Lambda** without residential/proxy egress. Open question for Eric. |
+| pih_health, dmhc, caloptima | `'JINA_API_KEY'` (Python KeyError) | Lambda env had **no `JINA_API_KEY`**. The 3 Jina-based monitors crashed on the first line. | **Resolved 2026-12-25** — key added to Lambda env (a config change, not a code change; `deploy.yml` only does `update-function-code`). |
+| city_of_hope | `City of Hope listing unreachable (Cloudflare block after retries)` | `curl_cffi` TLS impersonation clears Cloudflare from laptop/preprod but **not reliably from Lambda datacenter IPs** (Cloudflare challenges datacenter IP reputation regardless of TLS fingerprint). | **Partial** — works intermittently; some bodies come back empty. No permanent fix without residential/proxy egress. Open question for Eric. |
 
 **Preprod baselines for the dead sources** (QE, 2026-12-23 — use these as the "normal" volume if and when they recover in prod): `dmhc` ~57 (grows over time), `caloptima` ~10 (recent-only, moving window), `pih_health` ~4 (rolling), `city_of_hope` ~10 (recent-only).
 
