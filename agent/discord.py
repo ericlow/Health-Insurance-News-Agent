@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -8,9 +9,29 @@ import requests
 
 from db.connection import get_connection, release_connection
 
-DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"
 _LA = ZoneInfo("America/Los_Angeles")
 _DISCORD_MAX_CHARS = 2000
+_DISCORD_API = "https://discord.com/api/v10"
+
+# Relevance tags (AGE-207): derived deterministically from the triage row, never
+# written by the model. An alert shows at most two — one tier + one signal.
+_TIER_1_STATES = {"CA", "NV", "CO", "MO", "WI"}
+_TIER_2_STATES = {"NY", "NJ"}
+_SIGNAL_TAGS = {
+    1: "ACA/Medicaid", 14: "ACA/Medicaid",
+    2: "Single-payer", 15: "Single-payer",
+    3: "Federal→State", 12: "Federal→State",
+    4: "M&A",
+    5: "Network change",
+    6: "Divestiture",
+    7: "Network exit",
+    8: "TPA switch",
+    9: "Cigna–UC Health",
+    10: "Single-payer (CA)",
+    11: "Mental-health mandate",
+    13: "GLP-1",
+    16: "Labor",
+}
 
 
 def _truncate(text, limit):
@@ -26,7 +47,7 @@ def _fetch_unsent_briefings(conn, verdict: str, run_id=None):
     cur = conn.cursor()
     base = """
         SELECT b.id, b.what_happened, b.who, b.impact, b.why_it_matters,
-               a.title, a.url
+               a.title, a.url, tr.article_scope, tr.article_reason
         FROM briefings b
         JOIN articles a ON a.id = b.article_id
         JOIN triage_results tr ON tr.id = b.triage_result_id
@@ -65,23 +86,54 @@ def _fetch_unsent_no_articles(conn, run_id=None):
     return rows
 
 
+def _tier_tag(scope):
+    """Tier tag from triage article_scope. national > Tier 1 > Tier 2 (first match wins)."""
+    if not scope:
+        return None
+    if "national" in scope.lower():
+        return "National"
+    # Word-bounded: match only standalone 2-letter tokens, so a state code in a real
+    # scope ("CA", "ca", "CA network") tags, but 2-letter substrings inside ordinary
+    # words ("coverage"→CO, "statewide"→WI) do NOT produce a bogus tier chip.
+    tokens = set(re.findall(r"\b[A-Z]{2}\b", scope.upper()))
+    if tokens & _TIER_1_STATES:
+        return "Tier 1"
+    if tokens & _TIER_2_STATES:
+        return "Tier 2"
+    return None
+
+
+def _signal_tag(reason):
+    """Signal tag from the LEADING number of triage article_reason (AGE-207).
+    A secondary rule number in the same reason is dropped in v1. If the reason does
+    not start with a known number, there is no signal tag (tier tag shows alone)."""
+    if not reason:
+        return None
+    m = re.match(r"\s*(\d+)", reason)
+    if not m:
+        return None
+    return _SIGNAL_TAGS.get(int(m.group(1)))
+
+
+def _relevance_tags(scope, reason):
+    """At most two tags: [tier] + [signal], dropping whichever doesn't resolve."""
+    return [t for t in (_tier_tag(scope), _signal_tag(reason)) if t]
+
+
 def _format_briefing(row):
-    _, what_happened, who, impact, why_it_matters, title, url = row
+    # Columns match _fetch_unsent_briefings' SELECT. who/impact are read from the DB
+    # but intentionally omitted from the alert (AGE-207) — kept only on the record.
+    _, summary, _who, _impact, why_it_matters, title, url, scope, reason = row
     lines = [
-        DIVIDER,
-        f"📌 {_truncate(title, 200)}",
+        f"📌 **[{_truncate(title, 250)}]({url})**",
         "",
-        f"What happened: {_truncate(what_happened, 400)}",
+        summary,
         "",
-        f"Who's involved: {_truncate(who, 300)}",
-        "",
-        f"Members/revenue at stake: {_truncate(impact, 350)}",
-        "",
-        f"Why it matters: {_truncate(why_it_matters, 300)}",
-        "",
-        f"🔗 <{url}>",
-        DIVIDER,
+        why_it_matters,
     ]
+    tags = _relevance_tags(scope, reason)
+    if tags:
+        lines += ["", " ".join(f"`{t}`" for t in tags)]
     return _truncate("\n".join(lines), _DISCORD_MAX_CHARS)
 
 
@@ -138,16 +190,51 @@ def _mark_no_sent(conn, triage_result_ids):
     cur.close()
 
 
-_DISCORD_SEND_DELAY = 0.5  # seconds between webhook POSTs to avoid rate limiting
+_DISCORD_SEND_DELAY = 0.5  # seconds between bot POSTs to avoid rate limiting
 
 
-def _post_briefings(conn, briefings, webhook_url):
-    """POST briefing rows to a webhook, marking each sent immediately."""
+_CHANNEL_CACHE = {}
+
+
+def _channel_id_for_webhook(webhook_url):
+    """Resolve the channel id a webhook posts to, via GET /webhooks/{id}/{token} (AGE-207).
+
+    Alerts bot-post to a channel id, but we deliberately keep NO channel ids in env: each
+    environment already has its verdict webhook (prod → prod channel, preprod → preprod
+    channel), so deriving the channel from the webhook keeps routing env-correct using the
+    config we already have. Cached per process (cold start) — a webhook's channel is stable.
+    """
+    channel_id = _CHANNEL_CACHE.get(webhook_url)
+    if channel_id is None:
+        resp = requests.get(webhook_url, timeout=10)
+        resp.raise_for_status()
+        channel_id = resp.json()["channel_id"]
+        _CHANNEL_CACHE[webhook_url] = channel_id
+    return channel_id
+
+
+def _bot_post(channel_id, content):
+    """Post a message to a Discord channel via the bot API (AGE-207).
+
+    Bot posting — not the webhook — is what makes a masked-link headline render.
+    flags:4 (SUPPRESS_EMBEDS) kills the link-preview card. Raises on HTTP error.
+    """
+    resp = requests.post(
+        f"{_DISCORD_API}/channels/{channel_id}/messages",
+        headers={"Authorization": f"Bot {os.environ['DISCORD_BOT_TOKEN']}"},
+        json={"content": content, "flags": 4},
+        timeout=10,
+    )
+    resp.raise_for_status()
+    return resp
+
+
+def _post_briefings(conn, briefings, channel_id):
+    """Bot-post briefing rows to a channel, marking each sent immediately."""
     count = 0
     for row in briefings:
         message = _format_briefing(row)
-        response = requests.post(webhook_url, json={"content": message, "flags": 4}, timeout=10)
-        response.raise_for_status()
+        _bot_post(channel_id, message)
         _mark_briefings_sent(conn, [row[0]])
         count += 1
         time.sleep(_DISCORD_SEND_DELAY)
@@ -155,10 +242,11 @@ def _post_briefings(conn, briefings, webhook_url):
 
 
 def send_alerts(run_id=None):
-    """Route unsent briefings to verdict-specific channels.
+    """Route unsent briefings to verdict-specific channels, bot-posted.
 
-    yes       → DISCORD_WEBHOOK_URL (main channel)
-    uncertain → DISCORD_UNCERTAIN_WEBHOOK_URL
+    The channel is derived from each verdict's webhook (AGE-207):
+    yes       → channel of DISCORD_WEBHOOK_URL
+    uncertain → channel of DISCORD_UNCERTAIN_WEBHOOK_URL
 
     Args:
         run_id: if provided, only sends briefings from that scrape run.
@@ -173,9 +261,11 @@ def send_alerts(run_id=None):
 
         sent = 0
         if yes_briefings:
-            sent += _post_briefings(conn, yes_briefings, os.environ["DISCORD_WEBHOOK_URL"])
+            channel_id = _channel_id_for_webhook(os.environ["DISCORD_WEBHOOK_URL"])
+            sent += _post_briefings(conn, yes_briefings, channel_id)
         if uncertain_briefings:
-            sent += _post_briefings(conn, uncertain_briefings, os.environ["DISCORD_UNCERTAIN_WEBHOOK_URL"])
+            channel_id = _channel_id_for_webhook(os.environ["DISCORD_UNCERTAIN_WEBHOOK_URL"])
+            sent += _post_briefings(conn, uncertain_briefings, channel_id)
 
         return sent
     finally:
@@ -183,7 +273,9 @@ def send_alerts(run_id=None):
 
 
 def send_no_alerts(run_id=None):
-    """Post rejected ('no') articles to the no channel as title + link.
+    """Bot-post rejected ('no') articles to the no channel, keeping the rejected-reason
+    format (AGE-207: 'no' keeps its format but moves to bot-posting, so its headline
+    link now renders as a real masked link). No 2+2 body and no relevance tags here.
 
     Args:
         run_id: if provided, only sends articles from that scrape run.
@@ -197,7 +289,7 @@ def send_no_alerts(run_id=None):
         if not articles:
             return 0
 
-        webhook_url = os.environ["DISCORD_NO_WEBHOOK_URL"]
+        channel_id = _channel_id_for_webhook(os.environ["DISCORD_NO_WEBHOOK_URL"])
         count = 0
         for (triage_result_id, title, url,
              article_flag,
@@ -208,8 +300,7 @@ def send_no_alerts(run_id=None):
                 title_reason, title_confidence, title_scope,
                 article_reason, article_confidence, article_scope, article_summary,
             )
-            response = requests.post(webhook_url, json={"content": message, "flags": 4}, timeout=10)
-            response.raise_for_status()
+            _bot_post(channel_id, message)
             _mark_no_sent(conn, [triage_result_id])
             count += 1
             time.sleep(_DISCORD_SEND_DELAY)

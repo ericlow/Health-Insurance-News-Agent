@@ -8,17 +8,28 @@ from db.connection import get_connection, release_connection
 MODEL = 'claude-sonnet-4-6'
 
 SYSTEM_PROMPT = """You are a briefing tool for a health insurance industry analyst.
-You receive a news article about a potential relationship change between a health insurance carrier
-and a healthcare provider. Your job is to extract a concise, structured summary.
+You receive a news article about a potential relationship change between a health insurance
+carrier and a healthcare provider. Your job is to extract a concise, structured summary.
 
-Be specific and factual. Use entity names, not pronouns. If a field cannot be determined from
-the article, write "Not stated" — do not infer or speculate.
+Be specific and factual. Use entity names, not pronouns. State only what the article supports —
+do not infer or speculate. If a field cannot be determined from the article, write "Not stated".
 
-Respond in JSON with exactly four fields. Keep each field within the character limit shown — be ruthlessly concise.
-  "what_happened": 2–3 sentences, max 300 chars. The specific business action or change.
-  "who": max 200 chars. Key entities and their roles using the separator · (e.g. "Northwell Health (provider) · Fidelis Care (insurer)"). List only the most important parties; omit minor ones.
-  "impact": max 250 chars. Members affected, revenue at stake, or market scope. One or two key numbers from the article only.
-  "why_it_matters": 1–2 sentences, max 200 chars. Strategic significance or precedent.
+Respond in JSON with exactly four fields. Obey the sentence counts and character limits exactly,
+be ruthlessly concise, and never add a label or header inside a field (no "Summary:", no
+"Why it matters:").
+  "summary": EXACTLY 2 sentences, max 320 chars. What happened — the specific business action
+      or change, plus the one piece of context a reader needs. Lead with the action; name the parties.
+  "why_it_matters": EXACTLY 2 sentences, max 320 chars. The strategic significance or precedent:
+      who it affects and why it matters for health-plan networks or coverage access. Do NOT restate
+      the summary.
+  "who": max 200 chars. Key entities and their roles, separated by · (e.g.
+      "Northwell Health (provider) · Fidelis Care (insurer)"). Most important parties only.
+      [stored for records; not shown in the alert]
+  "impact": max 250 chars. Members affected, revenue at stake, or market scope — one or two
+      concrete numbers from the article only. [stored for records; not shown in the alert]
+
+If you cannot fit a field in 2 sentences, keep the most decision-relevant facts — never fewer
+than 2 sentences, never more than 2.
 """
 
 
@@ -88,8 +99,10 @@ def _call_sonnet(client: anthropic.Anthropic, article: dict) -> dict:
             if text.startswith('json'):
                 text = text[4:]
         result = json.loads(text)
+        # The 2+2 prompt emits "summary"; it is stored in the existing `what_happened`
+        # column (no rename — see AGE-207). who/impact are kept for the DB record only.
         return {
-            'what_happened': result.get('what_happened', 'Not stated'),
+            'what_happened': result.get('summary', result.get('what_happened', 'Not stated')),
             'who': result.get('who', 'Not stated'),
             'impact': result.get('impact', 'Not stated'),
             'why_it_matters': result.get('why_it_matters', 'Not stated'),
