@@ -10,6 +10,11 @@ BODY_PREVIEW_CHARS = 2000
 # Triage response is a small JSON object — well under 200 tokens in practice.
 # 512 provides headroom for the reason field without risking truncation.
 MAX_TOKENS = 512
+# Sentinel 'reason' marking a triage row whose model CALL failed, as opposed to a genuine
+# content 'no' (AGE-208). It is greppable in triage_results.article_reason so failures stay
+# separable and retriable — there is no auto-retry of untriaged articles (scrape dedupes by
+# URL before triage), so a failed call must still write a row rather than silently drop.
+TRIAGE_ERROR_REASON = 'triage_error'
 
 ARTICLE_SYSTEM_PROMPT = """You are a health insurance industry analyst assistant.
 Your job is to screen news articles for a senior analyst who tracks major relationship changes
@@ -40,8 +45,11 @@ General Topics of interest at the state level:
 15. universal healthcare, MFA, single payor
 16. labor unions
 
-When in doubt, FLAG IT. We prefer false positives over false negatives — the analyst can quickly
-rule out borderline cases, but missed hits can't be recovered.
+This is a 2-way yes/no decision. Flag "yes" only when the article clearly shows a concrete
+business action matching one of the criteria above. If it does not clearly match — including
+borderline, ambiguous, or "maybe" cases — classify it "no". (This is a deliberate shift away
+from the older "when in doubt, flag it" rule: we now accept missing a borderline-but-real item
+in exchange for fewer false alarms.)
 
 Do NOT flag:
 A. earnings reports with no relationship change
@@ -51,7 +59,7 @@ D. personnel announcements (unless the role change signals a deal)
 E. soft PR stories without a concrete business action.
 
 Respond in JSON with exactly 5 fields:
-  "flag": one of "yes", "uncertain", or "no"
+  "flag": one of "yes" or "no"
   "confidence": 1-5 score. 5 being most confident. 1 least.
   "summary": a 2-sentence plain-English summary of what the article is about
   "scope": "national" or state abbreviation. ex: "CA"
@@ -60,7 +68,7 @@ Respond in JSON with exactly 5 fields:
 
 
 def run_triage(article_ids: list[int], run_id: int) -> list[int]:
-    """Triage articles by content. Returns article_ids flagged 'yes' or 'uncertain'."""
+    """Triage articles by content (2-way yes/no, AGE-208). Returns article_ids flagged 'yes'."""
     if not article_ids:
         return []
 
@@ -80,9 +88,9 @@ def run_triage(article_ids: list[int], run_id: int) -> list[int]:
                 None, None, None, None,
                 article_flag, article_confidence, article_summary, article_scope, article_reason,
             )
-            if article_flag in ('yes', 'uncertain'):
+            if article_flag == 'yes':
                 flagged_ids.append(article_id)
-            label = '✓' if article_flag == 'yes' else '?' if article_flag == 'uncertain' else '✗'
+            label = '✓' if article_flag == 'yes' else '✗'
             print(f'[triage] {label} [{article_scope}] {article["title"][:70]}')
 
         print(f'[triage] {len(article_ids)} triaged, {len(flagged_ids)} flagged.')
@@ -104,7 +112,17 @@ def _fetch_article(conn, article_id: int) -> dict | None:
 
 
 def _call_haiku_article(client: anthropic.Anthropic, article: dict) -> tuple[str, int, str, str, str]:
-    """Evaluate the full article. Returns (flag, confidence, summary, scope, reason)."""
+    """Evaluate the full article (2-way, AGE-208). Returns (flag, confidence, summary, scope,
+    reason) with flag in {'yes', 'no'}.
+
+    A failed model CALL (no usable response) is recorded as a terminal 'no' with
+    reason=TRIAGE_ERROR_REASON. The article still gets a row and posts to the -no channel
+    (visible), and the marker keeps the failure separable from a genuine content 'no'. We do
+    NOT leave it untriaged — there is no auto-retry of untriaged articles, so that would
+    silently drop a possibly-real hit forever (worse than the old 'uncertain'). A response we
+    DID get whose flag isn't 'yes' (model 'uncertain', invalid value, or an unparseable body)
+    is a plain content 'no' — no marker.
+    """
     body_preview = article['body_text'][:BODY_PREVIEW_CHARS]
     user_content = f"Title: {article['title']}\n\nBody (first {BODY_PREVIEW_CHARS} chars):\n{body_preview}"
     try:
@@ -114,14 +132,20 @@ def _call_haiku_article(client: anthropic.Anthropic, article: dict) -> tuple[str
             system=ARTICLE_SYSTEM_PROMPT,
             messages=[{'role': 'user', 'content': user_content}],
         )
+    except Exception as exc:
+        # Call failed — record a terminal 'no' marked TRIAGE_ERROR_REASON (not untriaged).
+        print(f'[triage] warn: article call failed → no (triage_error) for article {article["id"]}: {exc}')
+        return 'no', 3, '', '', TRIAGE_ERROR_REASON
+
+    # We have a response. Any non-"yes" outcome — model "uncertain", an invalid flag value, or
+    # an unparseable body — is a terminal content "no" (no error marker).
+    try:
         result = _parse_response(msg.content[0].text)
-        flag = result.get('flag', 'uncertain')
-        if flag not in ('yes', 'uncertain', 'no'):
-            flag = 'uncertain'
+        flag = 'yes' if result.get('flag') == 'yes' else 'no'
         return flag, result.get('confidence', 3), result.get('summary', ''), result.get('scope', ''), result.get('reason', '')
     except Exception as exc:
-        print(f'[triage] warn: article call failed for article {article["id"]}: {exc}')
-        return 'uncertain', 3, '', '', ''
+        print(f'[triage] warn: unparseable triage response → no for article {article["id"]}: {exc}')
+        return 'no', 3, '', '', ''
 
 
 def _parse_response(text: str) -> dict:

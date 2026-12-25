@@ -39,11 +39,11 @@ def _truncate(text, limit):
         return text
     return text[:limit - 1] + "…"
 _HEALTH_CHECK_MAX_ATTEMPTS = 3
-_VERDICT_EMOJI = {'yes': '✅', 'uncertain': '❓', 'no': '❌'}
+_VERDICT_EMOJI = {'yes': '✅', 'no': '❌'}  # 2-way triage (AGE-208); unknown → '❓' default
 
 
 def _fetch_unsent_briefings(conn, verdict: str, run_id=None):
-    """Fetch unsent briefings filtered by triage verdict ('yes' or 'uncertain')."""
+    """Fetch unsent briefings for the given triage verdict (only 'yes' is briefed, AGE-208)."""
     cur = conn.cursor()
     base = """
         SELECT b.id, b.what_happened, b.who, b.impact, b.why_it_matters,
@@ -242,30 +242,27 @@ def _post_briefings(conn, briefings, channel_id):
 
 
 def send_alerts(run_id=None):
-    """Route unsent briefings to verdict-specific channels, bot-posted.
+    """Bot-post unsent 'yes' briefings to the yes channel.
 
-    The channel is derived from each verdict's webhook (AGE-207):
-    yes       → channel of DISCORD_WEBHOOK_URL
-    uncertain → channel of DISCORD_UNCERTAIN_WEBHOOK_URL
+    Triage is 2-way yes/no (AGE-208): only 'yes' articles are briefed and alerted. The
+    channel is derived from DISCORD_WEBHOOK_URL (AGE-207). There is no 'uncertain' tier
+    anymore — DISCORD_UNCERTAIN_WEBHOOK_URL is never read, so it may be absent from env.
+    Former-uncertain articles are stored as 'no' and surface via send_no_alerts.
 
     Args:
         run_id: if provided, only sends briefings from that scrape run.
 
     Returns:
-        int: total number of briefings sent across both channels.
+        int: number of briefings sent.
     """
     conn = get_connection()
     try:
         yes_briefings = _fetch_unsent_briefings(conn, 'yes', run_id)
-        uncertain_briefings = _fetch_unsent_briefings(conn, 'uncertain', run_id)
 
         sent = 0
         if yes_briefings:
             channel_id = _channel_id_for_webhook(os.environ["DISCORD_WEBHOOK_URL"])
             sent += _post_briefings(conn, yes_briefings, channel_id)
-        if uncertain_briefings:
-            channel_id = _channel_id_for_webhook(os.environ["DISCORD_UNCERTAIN_WEBHOOK_URL"])
-            sent += _post_briefings(conn, uncertain_briefings, channel_id)
 
         return sent
     finally:
@@ -331,12 +328,9 @@ def fetch_verdicts_for_articles(article_ids: list[int]) -> list[tuple[str, str, 
         cur.close()
         result = []
         for (_aid, title, url, title_flag, article_flag) in rows:
-            if article_flag is not None:
-                verdict = article_flag
-            elif title_flag == 'no':
-                verdict = 'no'
-            else:
-                verdict = 'uncertain'
+            # 2-way triage (AGE-208): a recorded verdict is 'yes'/'no'; an article with no
+            # verdict yet (no triage row) is shown as 'no' for the health-check display.
+            verdict = article_flag if article_flag is not None else 'no'
             result.append((title or '', url or '', verdict))
         return result
     finally:
