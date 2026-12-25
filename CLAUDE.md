@@ -56,6 +56,8 @@ The complete list of California facilities and their parent health systems is at
 
 The triage filter (`agent/triage.py`) is scoped to: **CA, NV, CO, MO, WI, NY, NJ**
 
+Triage is a **2-way yes/no** decision (AGE-208). An article is flagged `yes` only when it clearly shows a concrete in-scope relationship change; borderline or ambiguous items are classified `no`, not surfaced as a separate "maybe"/uncertain tier. This is a deliberate reversal of the older "when in doubt, flag it" rule — we accept the risk of missing a borderline-but-real item in exchange for fewer false alarms. The confidence score is retained. (A failed triage *call* is recorded as `no` with `reason='triage_error'` so infra failures stay visible and greppable rather than silently dropped.)
+
 State priority tiers:
 - **Tier 1 (highest)** — CA, NV, CO, MO, WI
 - **Tier 2** — NY, NJ
