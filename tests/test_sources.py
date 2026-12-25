@@ -16,7 +16,6 @@ EXPECTED_KEYS = {
     "dmhc",
     "aetna",
     "caloptima",
-    "city_of_hope",
 }
 
 
