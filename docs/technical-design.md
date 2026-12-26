@@ -15,7 +15,7 @@ Two independent subsystems share one codebase, one Postgres database, and one Di
 flowchart LR
     subgraph A[A. News Monitor — scheduled]
         CRON([AWS timer]) --> PIPE[run_pipeline]
-        PIPE --> SRC[18 source monitors<br/>SOURCES registry]
+        PIPE --> SRC[23 source monitors<br/>SOURCES registry]
         SRC --> TRI[Triage · Haiku]
         TRI --> SUM[Summarizer · Sonnet]
         SUM --> DISC1[(Discord alert channels)]
@@ -64,7 +64,7 @@ Both subsystems deploy to AWS Lambda (`us-west-1`, account `494883819786`) via G
 
 Both the production scheduler and the preprod QE tools read this one registry, so every environment runs the same sources, the same way, with identical Discord headers. Registry order defines scrape order.
 
-**18 sources currently registered** (mix of RSS, HTML listing scraping, and sitemap):
+**23 sources currently registered** (mix of RSS, HTML listing scraping, and sitemap):
 
 | Key | Source | Approach |
 |---|---|---|
@@ -86,8 +86,13 @@ Both the production scheduler and the preprod QE tools read this one registry, s
 | `healthcare_dive` | Healthcare Dive (Payers) | RSS |
 | `calpers` | CalPERS Newsroom | HTML listing |
 | `uhg` | UnitedHealth Group | HTML listing |
+| `pih_health` | PIH Health | HTML listing |
+| `scan` | SCAN Health Plan | HTML listing |
+| `dmhc` | DMHC Newsroom | HTML listing |
+| `aetna` | Aetna (CVS Health) | HTML listing |
+| `caloptima` | CalOptima Health | HTML listing |
 
-A backlog of additional source PRs is still being merged one at a time — see §9.
+All source monitors written for the project are now merged; City of Hope was added then pulled back (AGE-84).
 
 ### 3.2 The pipeline: scrape → triage → brief → alert
 
@@ -98,7 +103,7 @@ A backlog of additional source PRs is still being merged one at a time — see �
 3. **Triage** the combined list via `run_triage(combined_ids, canonical_run_id)`. The run_id of the canonical source (`_CANONICAL_SOURCE = 'beckers'`) anchors triage/briefing records for the whole run. _(Known fragility: removing `beckers` from the registry would break this anchor.)_
 4. **Post a per-source health check** to Discord (`_post_health_check` for each key), showing the triage verdict breakdown + source links.
 5. **Summarize** flagged articles via `run_summarizer(flagged_ids, canonical_run_id)`.
-6. **Send Discord alerts**: `send_alerts()` (yes/uncertain briefings) and `send_no_alerts()` (rejected articles).
+6. **Send Discord alerts**: `send_alerts()` (yes-flagged briefings) and `send_no_alerts()` (rejected articles). Both **bot-post** (AGE-207) so headlines are clickable links.
 
 Two helpers support single-source operations (used by preprod QE): `list_sources()` returns the keys in order; `run_source(key)` runs one source + its health check, no triage. _(Open design question: these QE-motivated helpers live in production `scheduler.py` — keep or move to a separate helper.)_
 
@@ -109,8 +114,8 @@ Two helpers support single-source operations (used by preprod QE): `list_sources
 `agent/triage.py`, model `claude-haiku-4-5-20251001`.
 
 - **Single stage on article content.** The old title-screen stage was removed (AGE-196); triage now evaluates `title + body_text[:N]` directly. The `title_*` columns remain in the schema but are left NULL (legacy).
-- **Output per article:** `article_flag ∈ {yes, uncertain, no}`, confidence (1–5), scope (a target state or `national`), and a reason. Writes a `triage_results` row.
-- **Returns** the article_ids flagged `yes` or `uncertain` (borderline items are kept — false positives are preferred over misses).
+- **Output per article:** `article_flag ∈ {yes, no}`, confidence (1–5), scope (a target state or `national`), and a reason. Writes a `triage_results` row. _(AGE-208 made this a 2-way yes/no call; the earlier `uncertain` tier and the "when in doubt, flag it" rule were dropped.)_
+- **Returns** the article_ids flagged `yes`.
 - **Geographic scope** — see §6.
 
 ### 3.4 Summarizer (Claude Sonnet) — the briefing
@@ -122,29 +127,30 @@ Two helpers support single-source operations (used by preprod QE): `list_sources
 - `impact` — members/revenue at stake, key numbers
 - `why_it_matters` — strategic significance
 
-### 3.5 Discord output — four channels
+### 3.5 Discord output — three channels
 
-`agent/discord.py` posts via four incoming webhooks:
+`agent/discord.py` writes to three channels:
 
-| Webhook env var | Channel purpose |
-|---|---|
-| `DISCORD_WEBHOOK_URL` | `yes`-flagged briefings |
-| `DISCORD_UNCERTAIN_WEBHOOK_URL` | `uncertain`-flagged briefings |
-| `DISCORD_NO_WEBHOOK_URL` | rejected (`no`) articles |
-| `DISCORD_HEALTH_CHECK_WEBHOOK_URL` | per-source health checks + pipeline errors |
+| Env var | Channel purpose | Transport |
+|---|---|---|
+| `DISCORD_WEBHOOK_URL` | `yes`-flagged briefings | bot-post (AGE-207) |
+| `DISCORD_NO_WEBHOOK_URL` | rejected (`no`) articles | bot-post (AGE-207) |
+| `DISCORD_HEALTH_CHECK_WEBHOOK_URL` | per-source health checks + pipeline errors | webhook |
+
+The `yes`/`no` alert channels **bot-post** via `_bot_post` (AGE-207) using `DISCORD_BOT_TOKEN`, so headlines render as clickable links. The channel id is derived from the webhook URL (`_channel_id_for_webhook`) — deliberately no channel ids live in env. Health checks and errors still use the plain webhook. The `uncertain` tier was deprecated (AGE-208), so `DISCORD_UNCERTAIN_WEBHOOK_URL` is never read and may be absent from env.
 
 Message builders: `send_alerts()`, `send_no_alerts()`, `post_health_check(label, articles, web_url=…, feed_url=…  / link_groups=…)` (retries 3×; content is truncated to stay under Discord's 2000-char limit), and `post_error()`.
 
 ```mermaid
 flowchart TD
     A([Lambda timer fires]) --> B[run_pipeline]
-    B --> C[Scrape all 18 sources<br/>each returns run_id + new_ids]
+    B --> C[Scrape all 23 sources<br/>each returns run_id + new_ids]
     C --> D[Combine new article ids]
-    D --> E[Triage · Haiku<br/>per article: yes / uncertain / no]
+    D --> E[Triage · Haiku<br/>per article: yes / no]
     E --> F[Post per-source health checks]
     E --> G[Summarize flagged · Sonnet<br/>write briefings]
-    G --> H[send_alerts → yes / uncertain channels]
-    E --> I[send_no_alerts → no channel]
+    G --> H[send_alerts → yes channel · bot]
+    E --> I[send_no_alerts → no channel · bot]
 ```
 
 ---
@@ -208,7 +214,7 @@ Authoritative schema: `db/schema.sql`. Five tables, shared by both subsystems.
 `id`, `url` (UNIQUE), `title`, `published_at`, `body_text`, `source`, `category` (first URL path segment), `tags` (TEXT[]), `first_seen_at`, `scrape_run_id` → `scrape_runs`.
 
 ### 5.3 `triage_results` — the triage decision per article
-`id`, `article_id` → `articles`, `scrape_run_id`, the **legacy** `title_flag/title_confidence/title_scope/title_reason` (now always NULL — title stage removed, AGE-196), the live `article_flag/article_confidence/article_summary/article_scope/article_reason`, `model`, `triaged_at`, `discord_no_sent_at`.
+`id`, `article_id` → `articles`, `scrape_run_id`, the **legacy** `title_flag/title_confidence/title_scope/title_reason` (now always NULL — title stage removed, AGE-196), the live `article_flag/article_confidence/article_summary/article_scope/article_reason`, `model`, `triaged_at`, `discord_no_sent_at`. `article_flag` now carries only `yes`/`no` (AGE-208 dropped the `uncertain` tier; the column's CHECK still permits the legacy value but it's no longer written).
 
 ### 5.4 `briefings` — the published briefing
 `id`, `article_id`, `triage_result_id`, `scrape_run_id`, `what_happened`, `who`, `impact`, `why_it_matters`, `model`, `created_at`, `discord_sent_at`.
@@ -259,11 +265,9 @@ A local sandbox that runs the exact pipeline code against isolated config, so sc
 
 ---
 
-## 9. Source Roster & Backlog
+## 9. Source Roster
 
-**Live on `main`:** the 18 sources in §3.1.
-
-**Backlog — monitors written but not yet merged** (each predates the `SOURCES` registry, so each needs: rebase, re-wire to `SOURCES`, re-verify the scraper, QE pass, merge): PIH Health (#65, AGE-170), SCAN Health Plan (#66, AGE-169), DMHC press releases (#67, AGE-173), Aetna (#68, AGE-172), CalOptima Health (#69, AGE-171), City of Hope (#70, AGE-84). Covered California, Healthcare Dive, CalPERS, and UnitedHealth (#61–64) have already been merged through this process.
+**Live on `main`:** the 23 sources in §3.1. The source backlog is cleared — every monitor written for the project has been merged and re-wired to the `SOURCES` registry. City of Hope (AGE-84) was merged then deliberately pulled back. New sources are added via the `new-source` skill (adds a monitor module + a `SOURCES` entry + tests, then a QE pass).
 
 ---
 
@@ -273,14 +277,15 @@ A local sandbox that runs the exact pipeline code against isolated config, so sc
 |---|---|
 | `DATABASE_URL` | both — Postgres connection (prod Neon / local / preprod) |
 | `ANTHROPIC_API_KEY` | both — Claude API |
-| `DISCORD_WEBHOOK_URL`, `DISCORD_UNCERTAIN_WEBHOOK_URL`, `DISCORD_NO_WEBHOOK_URL`, `DISCORD_HEALTH_CHECK_WEBHOOK_URL` | monitor — alert + health-check channels |
-| `DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | Analyst Agent — signed interactions + bot posting |
+| `DISCORD_WEBHOOK_URL`, `DISCORD_NO_WEBHOOK_URL`, `DISCORD_HEALTH_CHECK_WEBHOOK_URL` | monitor — alert + health-check channels (`DISCORD_UNCERTAIN_WEBHOOK_URL` deprecated, AGE-208, no longer read) |
+| `DISCORD_BOT_TOKEN` | monitor — bot-posts the `yes`/`no` alerts (AGE-207); also Analyst Agent bot posting |
+| `DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY`, `DISCORD_GUILD_ID` | Analyst Agent — signed interactions |
 | `JINA_API_KEY` | Analyst Agent — Jina Reader/Search |
 | `AWS_REGION`, `AWS_LAMBDA_FUNCTION_NAME` | Analyst Agent — self-invocation |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | CI/CD deploy (GitHub Actions secrets) |
 | `BECKERS_PAYER_FEED_URL` | monitor — Becker's feed (via `config.py`) |
 
-`.env.preprod` overrides `DATABASE_URL` and the four Discord webhook URLs; `ANTHROPIC_API_KEY`/`JINA_API_KEY` fall through from `.env`.
+`.env.preprod` overrides `DATABASE_URL` and the Discord webhook URLs; `ANTHROPIC_API_KEY`/`JINA_API_KEY`/`DISCORD_BOT_TOKEN` fall through from `.env`.
 
 ---
 
