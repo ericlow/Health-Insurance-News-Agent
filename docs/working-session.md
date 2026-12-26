@@ -1,10 +1,54 @@
-# Working Session — 2026-12-19
+# Working Session — AGE-195 Phase-2 Design (2026-12-26)
+
+_Branch: `he/dq-main2-pm` (pushed to origin). This is the CURRENT session — start here._
+_The 2026-12-19 and 2026-08-26 sections below are prior sessions on other branches; verify before assuming their items are still open._
+
+Focus: designed [AGE-195 — Watchlist event monitor: proactive interrupt agents](https://linear.app/eric-projects/issue/AGE-195/watchlist-event-monitor-proactive-interrupt-agent) with the dev/sre/review agent team. Design only — no implementation. Full design in `docs/specs/2026-12-26-age-195-watchlist-event-monitor.md`.
+
+## Decisions locked this session (all confirmed by Eric)
+
+1. **Build all three agents** as three distinct, selectable Discord bot identities: **@Sentinel** (eager, per-hit alerts), **@Brief** (one daily digest), **@Analyst** (one-line heads-up then asks). Approved as mocks; shared backbone, differ only in a thin notification-policy layer.
+2. **Phase-2 scope = passive context only** — read recent channel history when tagged; NO unprompted interjection from chatter (deferred).
+3. **Persistent runtime required**, justified by the agent experience: natural `@mention` is delivered only over the Discord Gateway socket (no HTTP push). Slash/button = command bot, rejected.
+4. **Host = Cloudflare Durable Objects** (Oracle rejected — idle-reclaim).
+5. **Memory:** persist the agent's own memory (`watches`, `watch_articles`, `conversations`); fetch-at-wake and DISCARD raw ambient third-party chatter.
+
+## Artifacts committed + pushed
+
+- `docs/specs/2026-12-26-age-195-watchlist-event-monitor.md` — full design spec
+- `docs/adr/ADR-009-watchlist-agent-topology-and-memory.md` — topology, scope, @mention rationale, memory split
+- `docs/adr/ADR-008-persistent-gateway-relay-host.md` — amended with the DO spike result
+- `docs/spikes/AGE-195-cloudflare-do-gateway-spike.md` — **on branch `he/dq-main2-sre`** (pushed)
+
+## Key team findings
+
+- **SRE Cloudflare spike (docs-research done):** outbound WebSockets can't hibernate on a DO → a socket-holding DO bills a flat ~10,800 GB-s/day regardless of socket count (free = 13,000/day). One DO holding all sockets fits free; three separate DOs ≈ $12–13/mo. Live ≥24h confirmation test blocked on Eric (Cloudflare account + Discord test bot token; wizard checklist in the spike doc).
+- **Dev:** natural `@mention` is Gateway-only; Message Content Intent required to read channel history (REST is intent-gated too). ADR-006 "Option C" (thin relay + Lambda tool loop) is the build.
+- **Review:** each agent must visibly handle five failure modes — over-alerting, unexplained alerts, channel etiquette (snooze/tune), a correction loop, a silent-death liveness signal.
+
+## Outstanding work — pick up here next session
+
+1. **Single-shared-socket design (NEW — resolve first; supersedes the 3-socket plan).** Eric asked whether all three agents could share ONE Cloudflare socket. Answer developed: yes — one listener connection receives every channel message (including mentions of the *other* personas) with Message Content Intent; replies post via REST per persona (or webhooks with custom name/avatar). That's 1 socket / 1 intent app instead of 3. **Still needs Dev confirmation** of the load-bearing assumption: that a single listener with Message Content Intent reliably receives AND reads the text of messages mentioning the *other* personas (not itself). If it holds → rewrite ADR-008/009 + spec to the single-shared-socket model.
+2. **Create the Linear sub-issue breakdown under AGE-195** (proposed, not yet created — awaiting Eric's go):
+   - Phase 1 (serverless): (1) watch store + data model; (2) scheduled scanner backbone w/ idempotent alerts; (3) three notification personas; (4) per-watch article recall + follow-up Q&A; (5) observability (`scans`/`alerts` + `observability.md`).
+   - Phase 2 (persistent): (6) Cloudflare DO live confirmation test [blocked on Eric]; (7) consolidated DO relay (shared socket, mention trigger, liveness pinger); (8) Message Content Intent + passive fetch-at-wake; (9) persona-aware conversational Lambda + streaming.
+3. **Unblock the Cloudflare live spike.** SRE needs from Eric: a free Cloudflare account + Workers token (or approve `wrangler login`), one Discord test bot token (3 for the consolidated design), and a throwaway test guild. Then SRE runs the ≥24h billing/eviction + IPv4-egress test.
+
+## Notes for the next session
+
+- The live herdr agent team (dev/qe/review/sre) runs on Eric's other machine (local herdr socket there) — it does not travel with this branch. This doc + git are the durable handoff; the agents' context is also recoverable from their commits + the Linear thread.
+- This is a PM/design branch — no code. Implementation goes on per-issue worktrees once the Linear breakdown exists.
+
+---
+---
+
+# Working Session — 2026-12-19 (prior session, other branch)
 
 Focus: fixed the KFF Discord health-check, then built a preprod validation environment + QE tooling around it (so pipeline/scraper changes can be verified before production).
 
 ---
 
-## Outstanding work — pick up here next session
+## Outstanding work (2026-12-19 session — likely resolved, verify before acting)
 
 1. **Merge PR #75 — KFF 7-state Discord fix (branch `he/opus-1`).** QE-passed (AGE-200 scraper health + AGE-202 header format), status MERGEABLE/CLEAN. Merging → GitHub Actions deploy → the KFF header fix goes to **production**. This is the main pending decision; Eric had not yet given the merge go-ahead.
 2. **Merge PR #79 — `/project-source-verify` command.** Open, docs-only. Reusable monitor-verification command; its RSS step is skip-if-absent (most sources are HTML/sitemap, no feed).
