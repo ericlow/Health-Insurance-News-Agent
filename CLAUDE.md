@@ -31,6 +31,32 @@ Unit tests alone are not sufficient to verify pipeline changes. After any change
 
 This applies especially to triage changes: confirm that articles are being triaged (not silently skipped) and that `triage_results` rows have the expected fields populated.
 
+## Definition of Done
+
+A change is **Done when it is confirmed correct in production — not when the PR merges.** The Dev owns the whole loop and closes the ticket itself. Merging is the middle, not the end.
+
+For every ticket, the Dev:
+
+1. **Merges** the PR (after QE and Reviewer have passed — those remain the quality gates).
+2. **Watches the deploy go green** (`gh run list` → "Deploy to Lambda" succeeded).
+3. **Verifies in production** — not just that the deploy succeeded. Check the **run shape** (ran once, cleanly, within budget — not just that rows exist) *and* the feature's **real prod output** (CloudWatch shows the changed path executed; DB / Discord show the expected result). Wait for the run to settle before judging — a mid-flight snapshot is not verification.
+4. **Hands off to SRE** — add or confirm the feature's entry in `docs/observability.md`: its healthy signal, how to observe it, and any first-run caveat.
+5. **Closes the Linear ticket** (→ Done) with the evidence in a closing comment: PR link, prod-verification result, SRE handoff. **Do not park it in "In Review" waiting for Eric** — close it yourself.
+
+Eric **audits** closed tickets; he is not a per-ticket gate.
+
+### Escalate to Eric only for high-risk changes
+
+Default is **autonomous**: drive to prod and close. Surface a change to Eric **before acting** only when it is high-risk:
+
+- needs a **prod secret, credential, Lambda env var, or IAM** change (agents don't handle secrets, and he must do it);
+- **adds or re-enables a dependency or technique with security / legal / ToS exposure** (e.g. bot-evasion or anti-scraping countermeasures — the `curl_cffi` / City of Hope case);
+- **removes or disables a shipped feature, deletes data, or runs a non-reversible or schema migration**;
+- **reverses an on-record decision** of Eric's;
+- **materially increases cost or external-posting volume** (a new external channel, mass alerts, a large LLM-spend jump).
+
+Everything else — new sources, prompt/format changes, bug fixes, refactors, docs, routing within existing channels — the Dev ships and closes autonomously, with QE and the Reviewer as the gates. When unsure whether something is high-risk, it probably is: surface it.
+
 ## Project Purpose
 
 This is a multi-agent system that monitors health insurance industry news for significant relationship changes between major insurance carriers and healthcare providers — acquisitions, mergers, partnerships, divestitures, and contract terminations. The intended user is an industry analyst who wants to be alerted to shifts that affect health plan networks.
