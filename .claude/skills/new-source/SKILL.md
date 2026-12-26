@@ -150,20 +150,21 @@ PR body format:
 - [x] `scheduler.py` imports cleanly
 ```
 
-## Step 8 — Mark Linear issue In Review
+## Step 8 — Merge, verify in production, hand off to SRE, and close (Definition of Done)
 
-After the PR is open, move the Linear issue to **In Review** and wait for Eric to validate.
+Do **not** stop at "merged" and do **not** park the ticket in "In Review" waiting for Eric. A new source is Done only when it is confirmed working in production and the ticket is closed. See the **Definition of Done** in `CLAUDE.md` for the general rule; for a new source specifically, after QE and the Reviewer pass:
 
-## Step 9 — After Eric validates
-
-1. Merge the PR
-2. Mark Linear issue **Done**
-3. Confirm GitHub Actions deploy succeeded (`gh run list --limit 3`)
-4. Trigger Lambda to verify the new source appears in Discord health check:
+1. **Merge** the PR (triggers the Lambda deploy).
+2. **Confirm the deploy went green** — `gh run list --limit 3` → "Deploy to Lambda" succeeded.
+3. **Verify in production** — trigger a real run and confirm from CloudWatch + the prod DB (not just that the deploy succeeded) that the source actually works. Wait for the run to settle first:
    ```bash
    export $(grep -v '^#' .env | grep -v '&' | xargs)
    AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY \
      aws lambda invoke --function-name health-insurance-monitor --region us-west-1 \
      --payload '{}' /tmp/lambda-response.json && cat /tmp/lambda-response.json
    ```
-   Check Discord for the health check message confirming the new source ran.
+   Confirm the source's `scrape_runs` row is `completed` with `articles_found` at its expected baseline (not 0 — a broken scraper returns 0 and looks green), and that its new articles were triaged.
+4. **Hand off to SRE** — add the source's entry to `docs/observability.md`: its baseline `found` count, healthy signal, and required fetch path (standard / Jina / etc.).
+5. **Close the Linear issue** (→ **Done**) with the evidence in a closing comment: PR link, the prod-verification result, and the SRE handoff. Close it yourself; Eric audits.
+
+Surface to Eric **before** finishing only if the change turned out **high-risk** per the `CLAUDE.md` Definition of Done — e.g. the source needs a new prod secret/env var, or it required a bot-evasion dependency. Otherwise ship and close autonomously.
