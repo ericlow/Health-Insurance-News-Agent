@@ -20,8 +20,9 @@ AGE-195 asks for proactive monitoring agents that alert a user (Matt) to materia
 We ship **three separate Discord bots** — @Sentinel (eager per-hit alerts), @Brief (daily digest), @Analyst (ask-first) — each its own identity, token, and Message Content Intent app.
 
 - **For:** strongest "team of distinct colleagues" feel; cleanest `@mention` UX (the user names the agent they want); each personality is a real, selectable product.
-- **Against:** **three** concurrent 24/7 Gateway sockets instead of one — 3× the persistent-runtime sizing, 3× the ops surface, and 3× the DO duration cost. This directly reshapes the ADR-008 host spike (now a three-socket test) and may push past the DO free tier.
-- **Backbone is shared:** all three run one scanner, one watch store, one tool-loop codebase; they differ only in a thin notification-policy layer. Three identities ≠ three systems.
+- **Against:** **three** concurrent 24/7 Gateway sockets instead of one, and 3× the Message Content Intent apps/tokens.
+- **Cost is NOT 3× (spike result, ADR-008):** because outbound WebSockets can't hibernate, a socket-holding Durable Object bills a flat ~10,800 GB-s/day regardless of socket count. Hosting all three sockets in **one** DO stays within the free tier (~17% headroom); only three *separate* DOs would cost ~$12–13/mo. So three bot identities do not force a cost penalty — they share one DO process. The trade is shared fate (one DO down → all three deaf), mitigated by a liveness pinger.
+- **Backbone is shared:** all three run one scanner, one watch store, one tool-loop codebase, and one DO process; they differ only in a thin notification-policy layer and their Discord identity (per-connection). Three identities ≠ three systems.
 
 ### 2. Interaction scope: passive context only
 
@@ -56,7 +57,7 @@ This resolves the apparent "fetch-at-wake means no long-running context" tension
 
 ## Consequences
 
-- **ADR-008 spike is re-scoped to three concurrent sockets** and must report paid cost if 3× exceeds the DO free tier. If cost is unacceptable, the fallback order is: accept a small paid DO cost → reconsider topology (one bot, persona selector) → Oracle VM.
+- **ADR-008 spike (done, docs-research):** three sockets in **one** consolidated Durable Object fits the free tier; this is the recommended host design. A live ≥24h test to confirm real billing/eviction + IPv4 egress is blocked on Eric providing a Cloudflare account + Discord test bot token. The three-separate-DOs option (~$12–13/mo) remains available if blast-radius isolation is later wanted.
 - **Message Content Intent** must be enabled per bot (three apps). Free under 100 servers; a Discord verification gate beyond — a product risk once distributed to customer servers.
 - The three-bot topology is the one decision here that is reversible at material cost later (collapsing to one bot is a larger change than starting with one), so the ADR-008 cost number should be reviewed before provisioning.
 - Observability (per SRE): CloudWatch metrics are AccessDenied in this account, so a Neon `scans` + `alerts` table is the monitoring substrate — the scanner must write these rows or the agents are unobservable.

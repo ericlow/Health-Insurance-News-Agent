@@ -146,7 +146,7 @@ alerts                  -- idempotency + observability
 
 ## Open / Blocking
 
-- **ADR-008 host spike (BLOCKING):** verify Cloudflare DO can hold **3 concurrent** 24/7 Gateway sockets within free/affordable tier, egressing IPv4 (Discord Gateway has no IPv6). SRE running now; gates buildability.
+- **ADR-008 host spike (docs-research DONE):** three sockets consolidated in **one** Cloudflare Durable Object fits the free tier (~17% headroom) — outbound WS can't hibernate, so a DO bills a flat ~10,800 GB-s/day regardless of socket count. Recommended host design. **Remaining blocker:** a live ≥24h confirmation test (real billing/eviction + IPv4 egress), which needs Eric to provide a Cloudflare account + a Discord test bot token — wizard checklist in `docs/spikes/AGE-195-cloudflare-do-gateway-spike.md`.
 - **Message Content Intent:** required to read channel history (REST is intent-gated too). Free toggle under 100 servers; a Discord verification gate beyond — a product risk once distributed to many customer servers.
 - **Cost watch:** 3 agents × N watches × up to 4 scans/day × LLM relevance calls — track per-day invocations + token spend as watch count grows.
 

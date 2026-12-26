@@ -5,7 +5,13 @@
 **Amends:** ADR-006 (Compute Platform — Persistent Gateway Bot), "Hosting" section
 **Informed by:** ADR-009 (watchlist agent topology) — the three-bot decision changes this spike from one socket to three
 
-> **Update (2026-12-26):** Two AGE-195 decisions change this ADR. (1) **Three distinct bot identities** (@Sentinel, @Brief, @Analyst) are now in scope — that means **three** concurrent 24/7 Gateway sockets, not one, so the spike and the free-tier math below must be re-run at 3×. (2) Eric has chosen **Cloudflare Durable Objects** and rejected Oracle (idle-reclaim is disqualifying for a relay that must never go deaf), so Option 2 is the direction and Option 1 is a fallback only if the three-socket spike fails on quota/cost. Early SRE research flags that 3×24/7 always-active sockets may exceed the DO free allowance — the spike must produce the real number.
+> **Update (2026-12-26):** Two AGE-195 decisions change this ADR. (1) **Three distinct bot identities** (@Sentinel, @Brief, @Analyst) are now in scope — three 24/7 Gateway sockets, not one. (2) Eric has chosen **Cloudflare Durable Objects** and rejected Oracle (idle-reclaim is disqualifying for a relay that must never go deaf).
+>
+> **Spike result (2026-12-26, `docs/spikes/AGE-195-cloudflare-do-gateway-spike.md`):** the docs-research verdict is **GO on free tier via a single consolidated DO.** Outbound WebSockets cannot hibernate on a DO, so a socket-holding DO is pinned in memory 24/7 and bills a flat ~10,800 GB-s/day regardless of how many sockets it holds (free allowance = 13,000 GB-s/day). Therefore:
+> - **One DO holding all three sockets → ~10,800 GB-s/day → fits free (~17% headroom).** Recommended.
+> - Three *separate* DOs (one per bot) → ~32,400 GB-s/day → 2.5× over free → ~$12–13/mo on Workers Paid.
+>
+> So three bot *identities* (three bot tokens = three WebSocket connections) live in **one** DO process and stay free. The trade is shared fate (one DO down → all three bots deaf), mitigated by a liveness pinger; blast-radius isolation (separate DOs) is the ~$12–13/mo option. **Remaining:** a live ≥24h test to confirm real billing/eviction and IPv4 egress — BLOCKED ON ERIC (Cloudflare account + a Discord test bot token; wizard checklist in the spike doc).
 
 ---
 
