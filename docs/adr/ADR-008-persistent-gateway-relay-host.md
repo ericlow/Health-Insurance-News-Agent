@@ -1,8 +1,11 @@
 # ADR-008: Persistent Gateway Relay — Hosting
 
-**Date:** 2026-12-23
-**Status:** Proposed — decision pending a Cloudflare Durable Object free-tier verification spike
+**Date:** 2026-12-23 (updated 2026-12-26)
+**Status:** Proposed — Cloudflare Durable Object preferred (Eric, 2026-12-26); decision pending a **three-socket** free-tier/cost verification spike
 **Amends:** ADR-006 (Compute Platform — Persistent Gateway Bot), "Hosting" section
+**Informed by:** ADR-009 (watchlist agent topology) — the three-bot decision changes this spike from one socket to three
+
+> **Update (2026-12-26):** Two AGE-195 decisions change this ADR. (1) **Three distinct bot identities** (@Sentinel, @Brief, @Analyst) are now in scope — that means **three** concurrent 24/7 Gateway sockets, not one, so the spike and the free-tier math below must be re-run at 3×. (2) Eric has chosen **Cloudflare Durable Objects** and rejected Oracle (idle-reclaim is disqualifying for a relay that must never go deaf), so Option 2 is the direction and Option 1 is a fallback only if the three-socket spike fails on quota/cost. Early SRE research flags that 3×24/7 always-active sockets may exceed the DO free allowance — the spike must produce the real number.
 
 ---
 
@@ -43,9 +46,9 @@ The relay's job is unchanged from ADR-006 regardless of host: hold the Gateway s
 
 ## Blocking open question
 
-**Does a single 24/7 Discord Gateway WebSocket fit within the Cloudflare Durable Object free-tier quota (100k req/day, 13k GB-s/day) under sustained real load?**
+**Do THREE concurrent 24/7 Discord Gateway WebSockets (one per bot identity) fit within the Cloudflare Durable Object free-tier quota (100k req/day, 13k GB-s/day), egressing IPv4, under sustained real load — and if not, what is the paid cost?**
 
-This is the one figure that could sink the "$0, no server" claim for Option 2. It must be answered with a real load test — not estimated — before Option 2 can be chosen.
+This is the one figure that could sink the "$0, no server" claim for Option 2. DO bills on active duration (GB-seconds), so three always-active sockets is ~3× a single socket's consumption — the original one-socket estimate does not transfer. It must be answered with a real load test — not estimated — before Option 2 is confirmed. If 3× exceeds free tier, the decision becomes "accept a small paid DO cost" vs "reconsider topology (one bot, persona selector)" vs "Oracle fallback."
 
 ---
 
@@ -64,9 +67,9 @@ The agentic-framework decision (ADR-007) is independent of this host choice and 
 
 Produce, before this ADR is marked Accepted:
 
-1. A minimal Durable Object holding one Discord Gateway WebSocket connection to a live channel, for a sustained window (≥24h).
-2. Measured DO request count and GB-seconds consumed over that window, extrapolated to daily, compared against the free-tier caps with margin.
-3. A stated go/no-go on Option 2 with the measured numbers.
+1. A minimal Durable Object holding a Discord Gateway WebSocket connection to a live channel, for a sustained window (≥24h), confirming a DO can hold a persistent *outbound* WebSocket at all and egress IPv4 to Discord.
+2. Measured DO request count and GB-seconds consumed over that window, extrapolated to daily and **multiplied by 3** for the three-bot topology, compared against the free-tier caps with margin.
+3. A stated go/no-go on Option 2 with the measured numbers, and — if 3× exceeds free tier — the projected paid monthly cost.
 
 ---
 
