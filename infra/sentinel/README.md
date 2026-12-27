@@ -28,6 +28,19 @@ Rotate the scoped key by creating a new access key for `sentinel-relay-invoke`,
 updating the two Worker secrets (step 4), verifying (step 5), then deleting the
 old key. No code change — the relay reads the key from Worker secrets.
 
-## Note
+## Accepted residual risk (per SRE review)
+Cloudflare Workers don't egress from a static IP (confirmed in the DO spike), so
+an IP condition on the policy isn't possible — the scoped key's **secrecy** is
+the only control. If the key leaked, the blast radius is bounded to
+spam-invoking `analyst-handler` (cost + agent-spam); it cannot deploy, read
+logs, or touch any other function. That bounded residual is exactly why we scope
+the key to a single action on a single function.
+
+## Note (TD-2 + qualifiers)
 When TD-2 moves Sentinel to its own `sentinel-agent` Lambda, update the
-`Resource` ARN in the policy to that function and re-run steps 4–5.
+`Resource` ARN to that function and re-run steps 4–5.
+
+The `Resource` ARN is currently **unqualified** (resolves to `$LATEST`). Fine
+today. If `analyst-handler` ever gains versions or aliases, the ARN needs a
+qualifier (`…:function:analyst-handler:*` or a specific alias) or invoke will
+break.
