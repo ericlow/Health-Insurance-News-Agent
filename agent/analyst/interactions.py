@@ -88,15 +88,15 @@ def handler(event, context):
     # never carry "mode", so this cannot affect the live /analysis flow.
     if event.get("mode") == "sentinel":
         log.info("[A] sentinel mode → agent")
-        from agent.analyst.discord import post_channel_message, split
         from agent.sentinel import agent as sentinel
+        from agent.sentinel import discord as sentinel_discord
         channel_id = event.get("channel_id", "")
         message = event.get("message", "")
         # Per-channel memory when we have a channel; stateless otherwise.
         reply = sentinel.run_in_conversation(channel_id, message) if channel_id else sentinel.run(message)
         if channel_id:
-            for chunk in split(reply):
-                post_channel_message(channel_id, chunk)
+            # Post as Sentinel (its own bot token), not the Analyst identity.
+            sentinel_discord.post(channel_id, reply)
         return {"reply": reply}
 
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
