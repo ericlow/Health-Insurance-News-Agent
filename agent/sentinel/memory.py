@@ -10,22 +10,36 @@ import os
 import psycopg2
 from psycopg2.extras import Json
 
-_DDL = """
-CREATE TABLE IF NOT EXISTS sentinel_conversations (
-    channel_id TEXT PRIMARY KEY,
-    messages   JSONB NOT NULL DEFAULT '[]'::jsonb,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-)
-"""
+# Cap stored per-channel history so it can't grow without bound (tool_result
+# blocks are large). Trimming keeps the most recent messages (AGE-216).
+CAP_MESSAGES = 40
 
 
 def _conn():
-    """Open a Neon connection and ensure the table exists (self-migrating POC)."""
-    db = psycopg2.connect(os.environ["DATABASE_URL"])
-    with db.cursor() as cur:
-        cur.execute(_DDL)
-    db.commit()
-    return db
+    """Open a Neon connection. The schema is created by agent/sentinel/migrate.py,
+    not here — no per-call DDL (AGE-216)."""
+    return psycopg2.connect(os.environ["DATABASE_URL"])
+
+
+def _is_user_prompt(m) -> bool:
+    """A genuine user turn (role=user, plain-string content) — a safe point to
+    start a trimmed window. Tool-result carriers are role=user with list content,
+    so they're excluded, and the slice never splits a tool_use/tool_result pair."""
+    return m.get("role") == "user" and isinstance(m.get("content"), str)
+
+
+def _trim(messages: list, cap: int = CAP_MESSAGES) -> list:
+    """Return at most `cap` trailing messages, starting at a clean user prompt so
+    the slice is a valid Anthropic message sequence."""
+    if len(messages) <= cap:
+        return messages
+    start = len(messages) - cap
+    while start < len(messages) and not _is_user_prompt(messages[start]):
+        start += 1
+    if start >= len(messages):  # no boundary in the window → last user prompt
+        prompts = [i for i, m in enumerate(messages) if _is_user_prompt(m)]
+        start = prompts[-1] if prompts else 0
+    return messages[start:]
 
 
 def load(channel_id: str) -> list:
@@ -44,7 +58,8 @@ def load(channel_id: str) -> list:
 
 
 def save(channel_id: str, messages: list) -> None:
-    """Upsert the full message history for a channel."""
+    """Upsert the per-channel history, trimmed to the cap."""
+    messages = _trim(messages)
     db = _conn()
     try:
         with db.cursor() as cur:
