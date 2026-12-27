@@ -67,19 +67,20 @@ DISPATCH = {
 }
 
 
-def run(message: str) -> str:
-    """The home-grown tool loop.
-
-    Ask Claude. If it wants tools, run them, feed the results back, and ask
-    again. Stop when Claude answers without asking for a tool. This hand-rolled
-    control flow is exactly what a framework would otherwise own.
-    """
-    client = anthropic.Anthropic(
+def _client() -> anthropic.Anthropic:
+    return anthropic.Anthropic(
         base_url=OPENROUTER_BASE_URL,
         auth_token=os.environ["OPEN_ROUTER_CHAT_AGENT_KEY"],
     )
-    messages = [{"role": "user", "content": message}]
 
+
+def _loop(messages: list) -> str:
+    """The home-grown tool loop, run over an existing message list (mutated in
+    place so the caller can persist it). Ask Claude; if it wants tools, run them,
+    feed the results back, and ask again; stop when it answers without a tool.
+    This hand-rolled control flow is exactly what a framework would otherwise own.
+    """
+    client = _client()
     for _ in range(MAX_TOOL_CALLS):
         resp = client.messages.create(
             model=MODEL,
@@ -108,6 +109,23 @@ def run(message: str) -> str:
         messages.append({"role": "user", "content": tool_results})
 
     return f"Reached the tool-call limit ({MAX_TOOL_CALLS}) before finishing."
+
+
+def run(message: str) -> str:
+    """Stateless single-shot. The baseline the framework branches reimplement."""
+    return _loop([{"role": "user", "content": message}])
+
+
+def run_in_conversation(channel_id: str, message: str) -> str:
+    """Memory-aware entry: load the channel's prior turns, run, save them back.
+    Memory lives outside the loop, so the framework comparison stays clean."""
+    from agent.sentinel import memory
+
+    messages = memory.load(channel_id)
+    messages.append({"role": "user", "content": message})
+    reply = _loop(messages)
+    memory.save(channel_id, messages)
+    return reply
 
 
 def handler(event, context):
