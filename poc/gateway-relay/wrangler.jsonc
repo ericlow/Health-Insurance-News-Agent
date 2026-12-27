@@ -1,0 +1,18 @@
+{
+  "name": "sentinel-gateway-relay-poc",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "GATEWAY", "class_name": "GatewayRelay" }]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["GatewayRelay"] }
+  ],
+  "vars": {
+    // #test channel in the Health Insurance News server
+    "DISCORD_CHANNEL_ID": "1541921446710870056",
+    "AWS_REGION": "us-west-1",
+    "LAMBDA_NAME": "analyst-handler"
+  }
+}

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'agent/analyst/**'
+      - 'agent/sentinel/**'
       - 'agent/__init__.py'
       - 'agent/http_utils.py'
       - 'docs/regulatory-rules.md'
@@ -37,6 +38,8 @@ jobs:
           cp agent/analyst/tools/__init__.py agent/analyst/tools/fetch_url.py \
              agent/analyst/tools/lookup_regulatory_rules.py \
              agent/analyst/tools/search_web.py package/agent/analyst/tools/
+          mkdir -p package/agent/sentinel
+          cp agent/sentinel/*.py package/agent/sentinel/
           cp docs/regulatory-rules.md package/docs/regulatory-rules.md
           cd package && zip -r ../analyst.zip .
 
