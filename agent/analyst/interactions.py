@@ -87,11 +87,13 @@ def handler(event, context):
     # post the reply to channel_id. Temporary adapter — real Discord events
     # never carry "mode", so this cannot affect the live /analysis flow.
     if event.get("mode") == "sentinel":
-        log.info("[A] sentinel mode → v1 agent")
+        log.info("[A] sentinel mode → agent")
         from agent.analyst.discord import post_channel_message, split
         from agent.sentinel import agent as sentinel
-        reply = sentinel.run(event.get("message", ""))
         channel_id = event.get("channel_id", "")
+        message = event.get("message", "")
+        # Per-channel memory when we have a channel; stateless otherwise.
+        reply = sentinel.run_in_conversation(channel_id, message) if channel_id else sentinel.run(message)
         if channel_id:
             for chunk in split(reply):
                 post_channel_message(channel_id, chunk)
