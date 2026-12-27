@@ -13,6 +13,41 @@ import requests
 log = logging.getLogger()
 
 DISCORD_API = "https://discord.com/api/v10"
+SENTINEL_BOT_ID = "1586569688182300886"  # exclude Sentinel's own posts from ambient
+
+
+def fetch_recent(channel_id: str, limit: int = 10) -> str:
+    """Fetch recent channel messages as *ambient* context (AGE-219).
+
+    Returns a short oldest-first transcript of other people's messages (excludes
+    Sentinel's own posts and empty/ack messages). Read as Sentinel (needs the
+    Message Content Intent, which is enabled). Best-effort: returns "" on any
+    failure — ambient context is never worth failing the turn over. The caller
+    uses this for the current turn only and does NOT persist it.
+    """
+    try:
+        resp = requests.get(
+            f"{DISCORD_API}/channels/{channel_id}/messages",
+            headers={"Authorization": f"Bot {os.environ['DISCORD_SENTINEL_TOKEN']}"},
+            params={"limit": limit},
+            timeout=8,
+        )
+        msgs = resp.json()
+        if not isinstance(msgs, list):
+            return ""
+        lines = []
+        for m in reversed(msgs):  # oldest first
+            if m.get("author", {}).get("id") == SENTINEL_BOT_ID:
+                continue
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
+            author = m.get("author", {}).get("username", "someone")
+            lines.append(f"- {author}: {content}")
+        return "\n".join(lines)
+    except Exception:
+        log.exception("[sentinel] fetch_recent failed")
+        return ""
 
 
 def post(channel_id: str, text: str) -> None:

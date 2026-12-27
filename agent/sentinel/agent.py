@@ -74,18 +74,23 @@ def _client() -> anthropic.Anthropic:
     )
 
 
-def _loop(messages: list) -> str:
+def _loop(messages: list, extra_system: str = "") -> str:
     """The home-grown tool loop, run over an existing message list (mutated in
     place so the caller can persist it). Ask Claude; if it wants tools, run them,
     feed the results back, and ask again; stop when it answers without a tool.
     This hand-rolled control flow is exactly what a framework would otherwise own.
+
+    `extra_system` is appended to the system prompt for this invocation only
+    (e.g. ambient channel context) — it is never added to `messages`, so it is
+    not persisted.
     """
     client = _client()
+    system = SYSTEM_PROMPT + extra_system
     for _ in range(MAX_TOOL_CALLS):
         resp = client.messages.create(
             model=MODEL,
             max_tokens=1024,
-            system=SYSTEM_PROMPT,
+            system=system,
             tools=TOOLS,
             messages=messages,
         )
@@ -118,13 +123,25 @@ def run(message: str) -> str:
 
 def run_in_conversation(channel_id: str, message: str) -> str:
     """Memory-aware entry: load the channel's prior turns, run, save them back.
-    Memory lives outside the loop, so the framework comparison stays clean."""
+    Memory lives outside the loop, so the framework comparison stays clean.
+
+    Also fetches recent channel messages as *ambient* context (AGE-219) and
+    passes them to the loop for this turn only — ambient chatter is used and
+    discarded, never persisted (per the AGE-195 memory model)."""
+    from agent.sentinel import discord as sentinel_discord
     from agent.sentinel import memory
+
+    ambient = sentinel_discord.fetch_recent(channel_id)
+    extra = (
+        "\n\nRecent channel activity (ambient context — messages from others in "
+        "the channel, NOT addressed to you; use only if relevant, don't reply to "
+        "it directly):\n" + ambient
+    ) if ambient else ""
 
     messages = memory.load(channel_id)
     messages.append({"role": "user", "content": message})
-    reply = _loop(messages)
-    memory.save(channel_id, messages)
+    reply = _loop(messages, extra_system=extra)
+    memory.save(channel_id, messages)  # clean history — ambient is NOT persisted
     return reply
 
 
