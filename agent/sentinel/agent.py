@@ -34,8 +34,11 @@ SYSTEM_PROMPT = (
     "You are Sentinel, a health-insurance industry watch agent. Answer the "
     "user's question about market events (carriers, providers, networks, "
     "mergers, contracts). Use search_web to find sources and fetch_url to read "
-    "them; read at least one source before you answer. Keep the reply under "
-    "150 words."
+    "them; read at least one source before you answer. "
+    "If the user asks you to watch, track, or monitor an event (e.g. 'watch the "
+    "UC / UHC renewal'), call create_watch with a concise subject and the "
+    "natural-language instructions, then confirm the scope and the 60-day expiry. "
+    "Keep the reply under 150 words."
 )
 
 # Tool schemas Claude sees. These are the ONLY tools the agent can call.
@@ -66,6 +69,24 @@ DISPATCH = {
     "fetch_url": lambda inp: fetch_url(inp["url"]),
 }
 
+# Added per-conversation (bound to the channel) by run_in_conversation — not in
+# the base TOOLS, since the stateless run() baseline doesn't create watches.
+CREATE_WATCH_TOOL = {
+    "name": "create_watch",
+    "description": (
+        "Create a standing watch to monitor an event for ~60 days. Call this when "
+        "the user asks you to watch, track, or monitor something."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "subject": {"type": "string", "description": "A concise subject line for the watch"},
+            "instructions": {"type": "string", "description": "What to watch for, in the user's words"},
+        },
+        "required": ["subject"],
+    },
+}
+
 
 def _client() -> anthropic.Anthropic:
     return anthropic.Anthropic(
@@ -74,7 +95,7 @@ def _client() -> anthropic.Anthropic:
     )
 
 
-def _loop(messages: list, extra_system: str = "") -> str:
+def _loop(messages: list, extra_system: str = "", tools: list = TOOLS, dispatch: dict = DISPATCH) -> str:
     """The home-grown tool loop, run over an existing message list (mutated in
     place so the caller can persist it). Ask Claude; if it wants tools, run them,
     feed the results back, and ask again; stop when it answers without a tool.
@@ -91,7 +112,7 @@ def _loop(messages: list, extra_system: str = "") -> str:
             model=MODEL,
             max_tokens=1024,
             system=system,
-            tools=TOOLS,
+            tools=tools,
             messages=messages,
         )
         messages.append({"role": "assistant", "content": [b.model_dump() for b in resp.content]})
@@ -105,7 +126,7 @@ def _loop(messages: list, extra_system: str = "") -> str:
         for block in resp.content:
             if block.type == "tool_use":
                 log.info("[sentinel] tool %s %s", block.name, block.input)
-                out = DISPATCH[block.name](block.input)
+                out = dispatch[block.name](block.input)
                 tool_results.append({
                     "type": "tool_result",
                     "tool_use_id": block.id,
@@ -130,6 +151,7 @@ def run_in_conversation(channel_id: str, message: str) -> str:
     discarded, never persisted (per the AGE-195 memory model)."""
     from agent.sentinel import discord as sentinel_discord
     from agent.sentinel import memory
+    from agent.sentinel import watches
 
     ambient = sentinel_discord.fetch_recent(channel_id)
     extra = (
@@ -138,9 +160,16 @@ def run_in_conversation(channel_id: str, message: str) -> str:
         "it directly):\n" + ambient
     ) if ambient else ""
 
+    # The conversational path can create watches, bound to this channel.
+    tools = TOOLS + [CREATE_WATCH_TOOL]
+    dispatch = {
+        **DISPATCH,
+        "create_watch": lambda inp: watches.create(channel_id, inp["subject"], inp.get("instructions", "")),
+    }
+
     messages = memory.load(channel_id)
     messages.append({"role": "user", "content": message})
-    reply = _loop(messages, extra_system=extra)
+    reply = _loop(messages, extra_system=extra, tools=tools, dispatch=dispatch)
     memory.save(channel_id, messages)  # clean history — ambient is NOT persisted
     return reply
 
