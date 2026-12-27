@@ -13,6 +13,8 @@ export interface Env {
   AWS_SECRET_ACCESS_KEY: string;
   AWS_REGION: string;
   LAMBDA_NAME: string;
+  // Optional ops override for the per-channel invoke cap (default RATE_MAX).
+  RATE_MAX?: string;
 }
 
 // Cloudflare's fetch() WebSocket upgrade requires the https:// scheme, not wss://
@@ -20,6 +22,14 @@ const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
 const API = "https://discord.com/api/v10";
 // GUILD_MESSAGES (1<<9) + MESSAGE_CONTENT (1<<15)
 const INTENTS = (1 << 9) | (1 << 15);
+
+// Rate limit (AGE-214): at most RATE_MAX agent invokes per channel per window.
+// Bounds the cost residual of the scoped key — an @mention flood can't
+// spam-invoke the Lambda. The rate-limit notice itself is throttled so it
+// can't become spam.
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX = 8;
+const NOTICE_COOLDOWN_MS = 30_000;
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -35,6 +45,9 @@ export class GatewayRelay implements DurableObject {
   private botId?: string;
   private hb?: ReturnType<typeof setInterval>;
   private lastAck = true;
+  // Per-channel invoke timestamps (sliding window) + last rate-limit notice.
+  private invokeTimes = new Map<string, number[]>();
+  private lastNotice = new Map<string, number>();
 
   constructor(private state: DurableObjectState, private env: Env) {}
 
@@ -121,13 +134,42 @@ export class GatewayRelay implements DurableObject {
           if (d.author?.id !== this.botId && mentioned) {
             // Strip the bot mention token so the agent sees a clean prompt.
             const prompt = String(d.content || "").replace(new RegExp(`<@!?${this.botId}>`, "g"), "").trim();
-            console.log("[relay] mention from", d.author?.username, "-", prompt);
-            await this.reply(d.channel_id, "🔎 _Sentinel is looking into that…_");
-            await this.invokeAgent(d.channel_id, prompt);
+            if (this.rateLimited(d.channel_id)) {
+              console.log("[relay] rate-limited channel", d.channel_id);
+              this.maybeNotify(d.channel_id);
+            } else {
+              console.log("[relay] mention from", d.author?.username, "-", prompt);
+              await this.reply(d.channel_id, "🔎 _Sentinel is looking into that…_");
+              await this.invokeAgent(d.channel_id, prompt);
+            }
           }
         }
         return;
     }
+  }
+
+  // Sliding-window per-channel rate limit on agent invokes. In-memory on the
+  // singleton DO; resets if the DO restarts (abuse-bounding, not billing).
+  private rateLimited(channelId: string): boolean {
+    const now = Date.now();
+    const max = Number(this.env.RATE_MAX) || RATE_MAX;
+    const times = (this.invokeTimes.get(channelId) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
+    if (times.length >= max) {
+      this.invokeTimes.set(channelId, times);
+      return true;
+    }
+    times.push(now);
+    this.invokeTimes.set(channelId, times);
+    return false;
+  }
+
+  // Post a terse rate-limit notice at most once per NOTICE_COOLDOWN_MS so the
+  // notice itself can't become spam.
+  private maybeNotify(channelId: string): void {
+    const now = Date.now();
+    if (now - (this.lastNotice.get(channelId) ?? 0) < NOTICE_COOLDOWN_MS) return;
+    this.lastNotice.set(channelId, now);
+    this.reply(channelId, "⏳ _Sentinel is rate-limited in this channel — try again shortly._").catch(() => {});
   }
 
   private async reply(channelId: string, content: string): Promise<void> {
