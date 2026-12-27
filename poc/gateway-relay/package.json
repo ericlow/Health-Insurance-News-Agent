@@ -6,5 +6,8 @@
     "deploy": "wrangler deploy",
     "start": "wrangler dev",
     "tail": "wrangler tail"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
   }
 }

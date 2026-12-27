@@ -2,10 +2,17 @@
 // A Durable Object holds one persistent outbound Discord Gateway WebSocket and
 // replies to @mentions. This proves the AGE-195 host premise (ADR-008).
 
+import { AwsClient } from "aws4fetch";
+
 export interface Env {
   GATEWAY: DurableObjectNamespace;
   DISCORD_SENTINEL_TOKEN: string;
   DISCORD_CHANNEL_ID: string;
+  // SigV4 relay→Lambda invoke (AGE-180/182)
+  AWS_ACCESS_KEY_ID: string;
+  AWS_SECRET_ACCESS_KEY: string;
+  AWS_REGION: string;
+  LAMBDA_NAME: string;
 }
 
 // Cloudflare's fetch() WebSocket upgrade requires the https:// scheme, not wss://
@@ -112,8 +119,11 @@ export class GatewayRelay implements DurableObject {
         } else if (t === "MESSAGE_CREATE") {
           const mentioned = Array.isArray(d.mentions) && d.mentions.some((m: any) => m.id === this.botId);
           if (d.author?.id !== this.botId && mentioned) {
-            console.log("[relay] mention from", d.author?.username, "-", d.content);
-            await this.reply(d.channel_id, `👋 Sentinel relay alive — heard: "${d.content}"`);
+            // Strip the bot mention token so the agent sees a clean prompt.
+            const prompt = String(d.content || "").replace(new RegExp(`<@!?${this.botId}>`, "g"), "").trim();
+            console.log("[relay] mention from", d.author?.username, "-", prompt);
+            await this.reply(d.channel_id, "🔎 _Sentinel is looking into that…_");
+            await this.invokeAgent(d.channel_id, prompt);
           }
         }
         return;
@@ -130,5 +140,24 @@ export class GatewayRelay implements DurableObject {
       body: JSON.stringify({ content }),
     });
     console.log("[relay] reply status", r.status);
+  }
+
+  // SigV4-signed async invoke of the agent Lambda. The Lambda runs the tool
+  // loop and posts the final reply to the channel itself (Event = fire-and-
+  // forget, so the DO's event loop isn't blocked for the ~20s agent run).
+  private async invokeAgent(channelId: string, message: string): Promise<void> {
+    const aws = new AwsClient({
+      accessKeyId: this.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: this.env.AWS_SECRET_ACCESS_KEY,
+      region: this.env.AWS_REGION,
+      service: "lambda",
+    });
+    const url = `https://lambda.${this.env.AWS_REGION}.amazonaws.com/2015-03-31/functions/${this.env.LAMBDA_NAME}/invocations`;
+    const r = await aws.fetch(url, {
+      method: "POST",
+      headers: { "X-Amz-Invocation-Type": "Event" },
+      body: JSON.stringify({ mode: "sentinel", channel_id: channelId, message }),
+    });
+    console.log("[relay] lambda invoke status", r.status);
   }
 }

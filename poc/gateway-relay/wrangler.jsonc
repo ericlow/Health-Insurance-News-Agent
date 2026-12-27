@@ -11,6 +11,8 @@
   ],
   "vars": {
     // #test channel in the Health Insurance News server
-    "DISCORD_CHANNEL_ID": "1541921446710870056"
+    "DISCORD_CHANNEL_ID": "1541921446710870056",
+    "AWS_REGION": "us-west-1",
+    "LAMBDA_NAME": "analyst-handler"
   }
 }
