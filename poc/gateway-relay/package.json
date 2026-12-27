@@ -1,0 +1,10 @@
+{
+  "name": "sentinel-gateway-relay-poc",
+  "private": true,
+  "version": "0.0.1",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "start": "wrangler dev",
+    "tail": "wrangler tail"
+  }
+}
