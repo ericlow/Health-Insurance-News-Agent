@@ -83,6 +83,20 @@ def handler(event, context):
         from agent.analyst import engine
         return engine.handler(event, context)
 
+    # Sentinel mode: AGE-195 POC piggyback. Run the v1 agent on {message} and
+    # post the reply to channel_id. Temporary adapter — real Discord events
+    # never carry "mode", so this cannot affect the live /analysis flow.
+    if event.get("mode") == "sentinel":
+        log.info("[A] sentinel mode → v1 agent")
+        from agent.analyst.discord import post_channel_message, split
+        from agent.sentinel import agent as sentinel
+        reply = sentinel.run(event.get("message", ""))
+        channel_id = event.get("channel_id", "")
+        if channel_id:
+            for chunk in split(reply):
+                post_channel_message(channel_id, chunk)
+        return {"reply": reply}
+
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     signature = headers.get("x-signature-ed25519", "")
     timestamp = headers.get("x-signature-timestamp", "")
