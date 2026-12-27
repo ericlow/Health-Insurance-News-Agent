@@ -8,7 +8,8 @@ export interface Env {
   DISCORD_CHANNEL_ID: string;
 }
 
-const GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
+// Cloudflare's fetch() WebSocket upgrade requires the https:// scheme, not wss://
+const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
 const API = "https://discord.com/api/v10";
 // GUILD_MESSAGES (1<<9) + MESSAGE_CONTENT (1<<15)
 const INTENTS = (1 << 9) | (1 << 15);
