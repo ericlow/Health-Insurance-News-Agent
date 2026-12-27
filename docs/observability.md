@@ -270,13 +270,43 @@ The CloudWatch log group `/aws/lambda/analyst-handler` has the tool-loop and fac
 
 ---
 
+## ENTRY 6 — SENTINEL AGENT (persistent relay + on-demand agent)
+
+Sentinel is the conversational watch agent (AGE-195). It has two moving parts: a **persistent Cloudflare Durable Object relay** that holds a Discord Gateway socket as the @Sentinel bot, and the `analyst-handler` Lambda (`mode:sentinel` dispatch) that runs the agent loop on OpenRouter and posts the reply back. It runs on demand (per @mention), not on a schedule.
+
+### Healthy signal
+An `@Sentinel` mention produces: a `🔎 looking into that…` ack from the relay within ~1s, then a final answer posted **as Sentinel** (author id `1586569688182300886`, not AgentAnalyst) within ~8–25s, and a new/updated row in `sentinel_conversations` for that channel.
+
+### How to observe it
+```bash
+# 1. Relay liveness — the DO must be holding the Gateway socket.
+curl -s "$WORKER_URL/status"   # healthy: {"connected":true,"botId":"1586569688182300886","lastAck":true}
+
+# 2. Agent invokes (per @mention) — one sentinel-mode run, no FunctionError, ~8–25s.
+aws logs filter-log-events --log-group-name /aws/lambda/analyst-handler \
+  --start-time $(( ($(date +%s) - 3600) * 1000 )) --query 'events[].message' --output text | grep -c 'sentinel mode'
+
+# 3. Memory — rows recent, and bounded (<=40 messages after the AGE-216 trim).
+psql "$DATABASE_URL" -c "SELECT count(*), max(updated_at), max(jsonb_array_length(messages)) AS max_msgs FROM sentinel_conversations;"
+```
+
+### Failure modes / known caveats
+- **Relay goes deaf — the #1 risk.** The DO does **not** auto-reconnect yet (AGE-182). If `/status` shows `connected:false` — after a secret update, an eviction, or a dropped socket — Sentinel silently ignores every @mention until someone hits `/start`. There is no alert for this yet, so **poll `/status`** as the standing liveness check.
+- **Relay code doesn't hot-reload on deploy** (AGE-214 finding). An active socket pins the DO, so `wrangler deploy` won't update the running relay without a forced restart — relevant when a relay change "deployed" but behaviour didn't change.
+- **Agent errors.** A missing/invalid `OPEN_ROUTER_CHAT_AGENT_KEY` or `JINA_API_KEY` surfaces as a `KeyError` / tool failure on the `sentinel mode` invocation in CloudWatch — the ack posts but no answer follows.
+- **Rate / cost.** Until AGE-214's per-channel rate-limit is live (blocked on AGE-182), an @mention flood invokes the Lambda once per mention — watch invocation count/day for cost.
+- **Not yet observable:** the scanner's `scans`/`alerts` tables don't exist (scanner unbuilt) — those signals arrive with the scanner capabilities, and (per the AccessDenied-on-CloudWatch-metrics constraint) will be Neon-table-backed.
+
+---
+
 ## Baseline check routine (run on start + each cadence tick)
 1. **Entry 1** — pipeline run shape (retry storm, duration, exactly one "complete", cadence). A pipeline-wide failure like the 2026-12-23 timeout shows up here.
 2. **Entry 2** — per-source `found` vs. baseline (silent-zero).
 3. **Entry 3** — block-page / soft-404 scan on recent bodies.
 4. **Entry 4** — confirm the 4 known-dead sources haven't changed state.
-5. Write a dated line into `docs/PRODUCTION-STATUS.md` (a one-line "healthy", or the finding plus evidence).
-6. Message the Dev (`he-dq-main2-dev`) **only on a problem**, with run-shape evidence (the query you ran and what it showed).
+5. **Entry 6** — Sentinel relay liveness: `curl "$WORKER_URL/status"` shows `connected:true`. This is the one subsystem that fails **silently** (no auto-reconnect yet, AGE-182), so it's the most important standing check.
+6. Write a dated line into `docs/PRODUCTION-STATUS.md` (a one-line "healthy", or the finding plus evidence).
+7. Message the Dev (`he-dq-main2-dev`) **only on a problem**, with run-shape evidence (the query you ran and what it showed).
 
 ---
 
