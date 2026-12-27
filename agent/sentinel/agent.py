@@ -13,6 +13,7 @@ Spec: docs/specs/2026-12-26-age-195-watchlist-event-monitor.md
 """
 import json
 import logging
+import os
 
 import anthropic
 
@@ -21,7 +22,12 @@ from agent.analyst.tools import fetch_url, search_web
 log = logging.getLogger()
 log.setLevel(logging.INFO)
 
-MODEL = "claude-opus-4-8"
+# Sentinel routes through OpenRouter (Eric, 2026-12-26). OpenRouter's
+# Anthropic-format endpoint keeps the native Messages/tool-use shape, so only
+# base_url, auth, and the model slug change. Scope: Sentinel only — the other
+# agents still call Anthropic directly (PM owns the broader migration).
+OPENROUTER_BASE_URL = "https://openrouter.ai/api"
+MODEL = "anthropic/claude-opus-4.8"
 MAX_TOOL_CALLS = 10
 
 SYSTEM_PROMPT = (
@@ -68,7 +74,10 @@ def run(message: str) -> str:
     again. Stop when Claude answers without asking for a tool. This hand-rolled
     control flow is exactly what a framework would otherwise own.
     """
-    client = anthropic.Anthropic()
+    client = anthropic.Anthropic(
+        base_url=OPENROUTER_BASE_URL,
+        auth_token=os.environ["OPEN_ROUTER_CHAT_AGENT_KEY"],
+    )
     messages = [{"role": "user", "content": message}]
 
     for _ in range(MAX_TOOL_CALLS):
