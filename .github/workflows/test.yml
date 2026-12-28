@@ -1,0 +1,40 @@
+name: Tests
+
+# The merge gate. Runs on every PR (and on main). Branch protection should
+# require the `python` and `relay` checks to pass before a PR can merge.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  python:
+    name: python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install -r requirements.txt
+      - name: Run tests
+        run: pytest -q
+        env:
+          PYTHONPATH: .
+
+  relay:
+    name: relay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install + test relay
+        working-directory: poc/gateway-relay
+        run: |
+          npm ci
+          npm test

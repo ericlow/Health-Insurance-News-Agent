@@ -237,8 +237,11 @@ def test_run_monitor_marks_run_failed_on_exception():
              'category': None,
              'tags': [],
          }]),          patch('agent.cigna_monitor._already_seen', side_effect=RuntimeError('db error')):
-        with pytest.raises(RuntimeError):
-            run_monitor()
+        # run_monitor swallows the error, marks the run failed, and returns
+        # gracefully (a failing source must not crash the pipeline).
+        run_id, new_ids = run_monitor()
+    assert run_id == 3
+    assert new_ids == []
     # _fail_run must have been called — check an UPDATE with status=failed was executed
     executed_sql = [str(c.args[0]) for c in cursor_ctx.execute.call_args_list]
     assert any("'failed'" in sql or "failed" in sql for sql in executed_sql)
