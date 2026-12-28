@@ -24,6 +24,19 @@ jobs:
         run: pytest -q
         env:
           PYTHONPATH: .
+          # Dummy values — several modules read these at import time. Tests are
+          # mocked and never connect; CI has no .env.
+          DATABASE_URL: postgresql://test:test@localhost:5432/test
+          ANTHROPIC_API_KEY: test
+          OPEN_ROUTER_CHAT_AGENT_KEY: test
+          JINA_API_KEY: test
+          DISCORD_BOT_TOKEN: test
+          DISCORD_SENTINEL_TOKEN: test
+          DISCORD_WEBHOOK_URL: https://example.com/webhook
+          DISCORD_APPLICATION_ID: "0"
+          DISCORD_PUBLIC_KEY: "00"
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
 
   relay:
     name: relay
@@ -35,6 +48,7 @@ jobs:
           node-version: '20'
       - name: Install + test relay
         working-directory: poc/gateway-relay
+        # --if-present: no-ops until the relay test setup (AGE-182) merges, then runs vitest.
         run: |
           npm ci
-          npm test
+          npm run test --if-present
