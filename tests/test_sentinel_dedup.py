@@ -51,11 +51,11 @@ def test_happy_processes_and_marks_done():
     from agent.analyst import interactions
     with patch("agent.sentinel.dedup.is_done", return_value=False), \
          patch("agent.sentinel.dedup.mark_done") as mark_done, \
-         patch("agent.sentinel.agent.run_in_conversation", return_value="answer") as run, \
-         patch("agent.sentinel.discord.post") as post:
+         patch("agent.sentinel.agent.run_in_conversation", return_value="answer") as run:
         out = interactions.handler(_event(), None)
     run.assert_called_once()
-    post.assert_called_once()
+    # Post is delegated to run_in_conversation (post_fn, AGE-229).
+    assert run.call_args.kwargs.get("post_fn") is not None
     mark_done.assert_called_once()  # done marked AFTER the side-effects
     assert out == {"reply": "answer"}
 
