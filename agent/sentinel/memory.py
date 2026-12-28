@@ -57,8 +57,11 @@ def load(channel_id: str) -> list:
         db.close()
 
 
-def save(channel_id: str, messages: list) -> None:
-    """Upsert the per-channel history, trimmed to the cap."""
+def save(channel_id: str, messages: list, message_id: str = "") -> None:
+    """Upsert the per-channel history, trimmed to the cap. If `message_id` is
+    given, record (channel_id, message_id) in `sentinel_turns` in the SAME
+    transaction (AGE-229) — so a redelivery is detectable via has_turn() and a
+    crash between the two writes can't leave a committed turn without its guard."""
     messages = _trim(messages)
     db = _conn()
     try:
@@ -70,6 +73,26 @@ def save(channel_id: str, messages: list) -> None:
                 "SET messages = EXCLUDED.messages, updated_at = now()",
                 (channel_id, Json(messages)),
             )
-        db.commit()
+            if message_id:
+                cur.execute(
+                    "INSERT INTO sentinel_turns (channel_id, message_id) VALUES (%s, %s) "
+                    "ON CONFLICT DO NOTHING",
+                    (channel_id, message_id),
+                )
+        db.commit()  # memory UPDATE + turn record commit together
+    finally:
+        db.close()
+
+
+def has_turn(channel_id: str, message_id: str) -> bool:
+    """True if this message's turn was already committed to memory (AGE-229)."""
+    db = _conn()
+    try:
+        with db.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM sentinel_turns WHERE channel_id = %s AND message_id = %s",
+                (channel_id, message_id),
+            )
+            return cur.fetchone() is not None
     finally:
         db.close()

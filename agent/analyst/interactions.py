@@ -101,12 +101,17 @@ def handler(event, context):
         if message_id and dedup.is_done(message_id):
             log.info("[A] sentinel duplicate (already done) message_id=%s — no-op", message_id)
             return {"skipped": "duplicate", "message_id": message_id}
-        # Per-channel memory when we have a channel; stateless otherwise. May
-        # raise on LLM/DB failure — in which case we do NOT mark done.
-        reply = sentinel.run_in_conversation(channel_id, message) if channel_id else sentinel.run(message)
+        # Per-channel memory when we have a channel; stateless otherwise. The
+        # Discord post happens inside run_in_conversation (post-before-persist +
+        # per-message_id idempotency, AGE-229). May raise on LLM/DB failure — in
+        # which case we do NOT mark done.
         if channel_id:
-            # Post as Sentinel (its own bot token), not the Analyst identity.
-            sentinel_discord.post(channel_id, reply)
+            reply = sentinel.run_in_conversation(
+                channel_id, message, message_id=message_id or "",
+                post_fn=lambda r: sentinel_discord.post(channel_id, r),
+            )
+        else:
+            reply = sentinel.run(message)
         # Mark done ONLY after the reply + memory side-effects have committed.
         if message_id:
             dedup.mark_done(message_id, channel_id)

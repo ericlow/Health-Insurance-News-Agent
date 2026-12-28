@@ -142,16 +142,39 @@ def run(message: str) -> str:
     return _loop([{"role": "user", "content": message}])
 
 
-def run_in_conversation(channel_id: str, message: str) -> str:
+def _last_assistant_text(messages: list) -> str:
+    """The text of the most recent assistant turn (used to re-post on redelivery)."""
+    for m in reversed(messages):
+        if m.get("role") == "assistant":
+            for b in m.get("content", []):
+                if isinstance(b, dict) and b.get("type") == "text":
+                    return b.get("text", "")
+    return ""
+
+
+def run_in_conversation(channel_id: str, message: str, message_id: str = "", post_fn=None) -> str:
     """Memory-aware entry: load the channel's prior turns, run, save them back.
     Memory lives outside the loop, so the framework comparison stays clean.
 
-    Also fetches recent channel messages as *ambient* context (AGE-219) and
-    passes them to the loop for this turn only — ambient chatter is used and
-    discarded, never persisted (per the AGE-195 memory model)."""
+    Fetches recent channel messages as *ambient* context (AGE-219) for this turn
+    only (used + discarded, never persisted). `post_fn(reply)` is the Discord post.
+
+    Idempotent per message_id (AGE-229): if this message's turn was already
+    committed (a prior attempt whose POST failed, or an out-of-order redelivery),
+    we do NOT re-run the loop — that would re-append the memory turn and re-run
+    create_watch — we re-post the stored reply instead. On the first run, the
+    reply is posted BEFORE memory is persisted, so a post failure leaves nothing
+    recorded and the redelivery re-processes cleanly (with the watch unique guard
+    as backstop)."""
     from agent.sentinel import discord as sentinel_discord
     from agent.sentinel import memory
     from agent.sentinel import watches
+
+    if message_id and memory.has_turn(channel_id, message_id):
+        reply = _last_assistant_text(memory.load(channel_id))
+        if post_fn and reply:
+            post_fn(reply)
+        return reply
 
     ambient = sentinel_discord.fetch_recent(channel_id)
     extra = (
@@ -160,17 +183,21 @@ def run_in_conversation(channel_id: str, message: str) -> str:
         "it directly):\n" + ambient
     ) if ambient else ""
 
-    # The conversational path can create watches, bound to this channel.
+    # The conversational path can create watches, bound to this channel + message.
     tools = TOOLS + [CREATE_WATCH_TOOL]
     dispatch = {
         **DISPATCH,
-        "create_watch": lambda inp: watches.create(channel_id, inp["subject"], inp.get("instructions", "")),
+        "create_watch": lambda inp: watches.create(
+            channel_id, inp["subject"], inp.get("instructions", ""), message_id=message_id
+        ),
     }
 
     messages = memory.load(channel_id)
     messages.append({"role": "user", "content": message})
     reply = _loop(messages, extra_system=extra, tools=tools, dispatch=dispatch)
-    memory.save(channel_id, messages)  # clean history — ambient is NOT persisted
+    if post_fn:
+        post_fn(reply)  # post before persisting — a post failure records nothing
+    memory.save(channel_id, messages, message_id=message_id)  # ambient NOT persisted
     return reply
 
 

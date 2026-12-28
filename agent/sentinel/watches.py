@@ -16,20 +16,31 @@ def _conn():
     return psycopg2.connect(os.environ["DATABASE_URL"])
 
 
-def create(channel_id: str, subject: str, instructions: str = "", created_by: str = "") -> dict:
-    """Create an active watch expiring in WATCH_DAYS. Returns {id, subject,
+def create(channel_id: str, subject: str, instructions: str = "", created_by: str = "", message_id: str = "") -> dict:
+    """Create an active watch expiring in WATCH_DAYS. Idempotent per
+    (channel_id, message_id) — a redelivery of the same mention does NOT create a
+    second watch (AGE-229); it returns the existing one. Returns {id, subject,
     expires_at} for the agent to confirm back to the user."""
     db = _conn()
     try:
         with db.cursor() as cur:
             cur.execute(
-                "INSERT INTO watches (channel_id, created_by, subject, instructions, expires_at) "
-                "VALUES (%s, %s, %s, %s, now() + make_interval(days => %s)) "
+                "INSERT INTO watches (channel_id, created_by, subject, instructions, message_id, expires_at) "
+                "VALUES (%s, %s, %s, %s, %s, now() + make_interval(days => %s)) "
+                "ON CONFLICT (channel_id, message_id) WHERE message_id IS NOT NULL DO NOTHING "
                 "RETURNING id, subject, expires_at",
-                (channel_id, created_by or None, subject, instructions, WATCH_DAYS),
+                (channel_id, created_by or None, subject, instructions, message_id or None, WATCH_DAYS),
             )
-            wid, subj, expires = cur.fetchone()
+            row = cur.fetchone()
+            if row is None:
+                # Redelivery: a watch for this message id already exists — return it.
+                cur.execute(
+                    "SELECT id, subject, expires_at FROM watches WHERE channel_id = %s AND message_id = %s",
+                    (channel_id, message_id),
+                )
+                row = cur.fetchone()
         db.commit()
+        wid, subj, expires = row
         return {"id": wid, "subject": subj, "expires_at": expires.date().isoformat()}
     finally:
         db.close()
