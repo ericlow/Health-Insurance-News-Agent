@@ -137,13 +137,31 @@ applied by `agent/sentinel/migrate.py`, **never at request time** (AGE-216).
 memory thread and one watch set. **Global/none:** the agent has no cross-channel
 memory. QE: assert a fact planted in channel A is invisible in channel B.
 
-## 8. Idempotency / redelivery (known gap)
+## 8. Idempotency / redelivery (AGE-226)
 
-The relay is **at-least-once** (a reconnect can replay events). Sentinel has **no
-dedup today** → a redelivered mention double-processes (§4). The planned
-guarantee: a redelivered event (keyed by Discord message id) becomes a **no-op**
-(no second reply, no second memory turn, no second watch). Until then, QE should
-treat exactly-once as **not met** and verify the gap, not assume the fix.
+The relay is **at-least-once** (a reconnect replays events). Dedup is keyed on the
+Discord **message id** with a **commit-on-success** rule (`agent/sentinel/dedup.py`,
+`sentinel_processed_events`):
+
+- A row is written **only after** a mention's side-effects (reply + memory + watch)
+  have committed — via `mark_done`, which runs **last**.
+- The dispatch no-ops a message id **only if `is_done`** (a prior attempt
+  succeeded). So:
+  1. **happy redelivery** (dup of a completed message) → no-op.
+  2. **post-success redelivery** → no-op.
+  3. **post-FAILURE redelivery** (first attempt raised on LLM/DB) → **re-processes**
+     (no row was written) — *not* eaten as a duplicate. This is the anti-silent-drop
+     guarantee: never trade a double for a dropped hit (the AGE-208 lesson).
+
+Verify by identity: `0` extra `sentinel_conversations` turns, `0` extra `watches`,
+`0` extra replies on a completed-message redelivery; **full** processing on a
+failed-then-redelivered message.
+
+**Residuals (honest):** (a) two *truly simultaneous* deliveries can both pass
+`is_done` before either marks done → a double (narrow vs the sequential
+reconnect-replay case this fixes); (b) if memory saved but the reply POST then
+fails, a redelivery doubles the memory turn (no double reply). Both documented,
+not hidden.
 
 **Sequencing decision (Dev, 2026-12-28, per QE):** AGE-182 auto-reconnect
 *increases* redelivery — a reconnect replays the Gateway's at-least-once backlog —
