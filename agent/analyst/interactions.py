@@ -89,14 +89,27 @@ def handler(event, context):
     if event.get("mode") == "sentinel":
         log.info("[A] sentinel mode → agent")
         from agent.sentinel import agent as sentinel
+        from agent.sentinel import dedup
         from agent.sentinel import discord as sentinel_discord
         channel_id = event.get("channel_id", "")
         message = event.get("message", "")
-        # Per-channel memory when we have a channel; stateless otherwise.
+        message_id = event.get("message_id")
+        # Redelivery dedup (AGE-226): the relay is at-least-once. A message id is
+        # a no-op ONLY if a prior attempt SUCCEEDED (mark_done runs after the
+        # side-effects below). A redelivery after a failed attempt still
+        # processes — no claim-then-fail silent drop.
+        if message_id and dedup.is_done(message_id):
+            log.info("[A] sentinel duplicate (already done) message_id=%s — no-op", message_id)
+            return {"skipped": "duplicate", "message_id": message_id}
+        # Per-channel memory when we have a channel; stateless otherwise. May
+        # raise on LLM/DB failure — in which case we do NOT mark done.
         reply = sentinel.run_in_conversation(channel_id, message) if channel_id else sentinel.run(message)
         if channel_id:
             # Post as Sentinel (its own bot token), not the Analyst identity.
             sentinel_discord.post(channel_id, reply)
+        # Mark done ONLY after the reply + memory side-effects have committed.
+        if message_id:
+            dedup.mark_done(message_id, channel_id)
         return {"reply": reply}
 
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
