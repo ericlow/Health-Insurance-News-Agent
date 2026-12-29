@@ -18,6 +18,7 @@ import os
 import anthropic
 
 from agent.analyst.tools import fetch_url, search_web
+from agent.sentinel import articles_query
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -35,6 +36,10 @@ SYSTEM_PROMPT = (
     "user's question about market events (carriers, providers, networks, "
     "mergers, contracts). Use search_web to find sources and fetch_url to read "
     "them; read at least one source before you answer. "
+    "You also have search_articles, which queries our OWN stored database of "
+    "already-scraped provider and carrier news. Prefer it over search_web when "
+    "the user asks what we have already captured, collected, or seen in the "
+    "database (e.g. 'recent articles from UC Davis', 'what do we have on Sutter'). "
     "If the user asks you to watch, track, or monitor an event (e.g. 'watch the "
     "UC / UHC renewal'), call create_watch with a concise subject and the "
     "natural-language instructions, then confirm the scope and the 60-day expiry. "
@@ -61,12 +66,50 @@ TOOLS = [
             "required": ["url"],
         },
     },
+    {
+        "name": "search_articles",
+        "description": (
+            "Query our OWN database of already-scraped health-insurance / provider news "
+            "(not the live web). Use this when the user asks what articles, news, or "
+            "coverage we have captured or stored — e.g. 'recent articles from UC Davis', "
+            "'what have we collected on Sutter'. Scope by `provider` (a hospital system, "
+            "carrier, or news source like 'UC Davis', 'Sutter Health', 'Cigna', 'KFF') "
+            "and/or a topical `keyword`. Returns stored articles newest-first."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "provider": {
+                    "type": "string",
+                    "description": "Provider / system / source to scope to, e.g. 'UC Davis', 'Sutter Health', 'Cigna'.",
+                },
+                "keyword": {
+                    "type": "string",
+                    "description": "Optional topical keyword matched in the article title or body.",
+                },
+                "days": {
+                    "type": "integer",
+                    "description": "Optional recency window: only articles first seen in the last N days.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max rows to return (default 10, max 25).",
+                },
+            },
+        },
+    },
 ]
 
 # Maps a tool name to the real project function that runs it.
 DISPATCH = {
     "search_web": lambda inp: search_web(inp["query"]),
     "fetch_url": lambda inp: fetch_url(inp["url"]),
+    "search_articles": lambda inp: articles_query.search(
+        provider=inp.get("provider", ""),
+        keyword=inp.get("keyword", ""),
+        days=inp.get("days"),
+        limit=inp.get("limit", articles_query.DEFAULT_LIMIT),
+    ),
 }
 
 # Added per-conversation (bound to the channel) by run_in_conversation — not in
