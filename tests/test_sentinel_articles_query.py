@@ -193,6 +193,24 @@ def test_full_result_is_not_flagged_truncated():
     assert "truncated" not in result
 
 
+def test_truncation_boundary_is_exact_no_off_by_one():
+    # Exactly `limit` rows match -> NOT truncated (the limit+1 probe returns only
+    # `limit` rows, so len(rows) > limit is False).
+    two = [
+        ("A", "https://x/1", "ucsf.edu", None, None),
+        ("B", "https://x/2", "ucsf.edu", None, None),
+    ]
+    at_limit, _ = _run_search(two, limit=2)
+    assert "truncated" not in at_limit
+    assert at_limit["count"] == 2
+
+    # limit+1 rows match -> truncated.
+    three = two + [("C", "https://x/3", "ucsf.edu", None, None)]
+    over_limit, _ = _run_search(three, total=3, limit=2)
+    assert over_limit["truncated"] is True
+    assert over_limit["count"] == 2
+
+
 def test_limit_is_capped_at_max():
     _, cur = _run_search([], provider="UC Davis", limit=500)
     # Last bound param is the LIMIT; it's MAX_LIMIT + 1 because we probe one
