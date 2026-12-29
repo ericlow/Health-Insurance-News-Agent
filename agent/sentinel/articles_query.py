@@ -77,11 +77,18 @@ def search(provider: str = "", keyword: str = "", days: int = None, limit: int =
     """Return stored articles, newest first, optionally scoped by provider,
     keyword, and recency.
 
-    - provider: free-text name resolved to source domain(s). If given and it
-      matches no known source, returns a note listing the known sources.
+    - provider: free-text name resolved to source domain(s). An unresolved
+      provider (matches no source) and a resolved provider with no matching
+      articles return DIFFERENT notes, so the two are never confused.
+      A provider that matches several sources searches the union of them and
+      always reports which sources it used (`sources`).
     - keyword: ILIKE match on title or body_text.
-    - days: only articles first seen within the last N days.
-    - limit: capped at MAX_LIMIT.
+    - days: recency window on COALESCE(published_at, first_seen_at) — the same
+      expression used to order, so the window and the sort agree and a row with
+      a null published_at falls back to first_seen_at rather than being dropped.
+    - limit: capped at MAX_LIMIT. If more rows match than are returned, the
+      result is flagged `truncated` with the full `total_matching` count — never
+      a silent cap.
     """
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
     db = _conn()
@@ -95,6 +102,7 @@ def search(provider: str = "", keyword: str = "", days: int = None, limit: int =
                     return {
                         "articles": [],
                         "count": 0,
+                        "resolved": False,
                         "note": (
                             f"No source in the database matches '{provider}'. "
                             f"Known sources: {known}."
@@ -109,17 +117,26 @@ def search(provider: str = "", keyword: str = "", days: int = None, limit: int =
                 where.append("(title ILIKE %s OR body_text ILIKE %s)")
                 params += [f"%{keyword}%", f"%{keyword}%"]
             if days:
-                where.append("first_seen_at > now() - make_interval(days => %s)")
+                where.append("COALESCE(published_at, first_seen_at) > now() - make_interval(days => %s)")
                 params.append(int(days))
+            clause = (" WHERE " + " AND ".join(where)) if where else ""
 
-            sql = "SELECT title, url, source, published_at, first_seen_at FROM articles"
-            if where:
-                sql += " WHERE " + " AND ".join(where)
-            sql += " ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT %s"
-            params.append(limit)
-
-            cur.execute(sql, params)
+            sql = (
+                "SELECT title, url, source, published_at, first_seen_at FROM articles"
+                + clause
+                + " ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT %s"
+            )
+            # Probe one extra row so we can tell "this is everything" from
+            # "there's more" without a count on every call.
+            cur.execute(sql, params + [limit + 1])
             rows = cur.fetchall()
+            truncated = len(rows) > limit
+            rows = rows[:limit]
+
+            total = None
+            if truncated:
+                cur.execute("SELECT count(*) FROM articles" + clause, params)
+                total = cur.fetchone()[0]
 
         articles = [
             {
@@ -133,7 +150,28 @@ def search(provider: str = "", keyword: str = "", days: int = None, limit: int =
         ]
         result = {"articles": articles, "count": len(articles)}
         if resolved:
+            result["resolved"] = True
             result["sources"] = resolved
+
+        if truncated:
+            result["truncated"] = True
+            result["total_matching"] = total
+            result["note"] = (
+                f"Showing the {len(articles)} most recent of {total} matching articles. "
+                "Narrow with a keyword, a shorter time window, or a more specific provider."
+            )
+        elif not articles:
+            # Resolved (or unfiltered) but nothing matched — distinct from the
+            # unresolved-provider case handled above.
+            scope = []
+            if resolved:
+                scope.append(f"source(s) {', '.join(resolved)}")
+            if keyword:
+                scope.append(f"keyword '{keyword}'")
+            if days:
+                scope.append(f"the last {int(days)} days")
+            where_desc = ", ".join(scope) if scope else "the database"
+            result["note"] = f"No articles matched {where_desc}."
         return result
     finally:
         db.close()
